@@ -251,12 +251,22 @@ async fn an_endless_body_is_cut_off() {
         while to.write_all(chunk.as_bytes()).await.is_ok() {}
     });
     let mut start = [0; 12];
-    tokio::time::timeout(Duration::from_secs(10), from.read_exact(&mut start))
+    let answer = tokio::time::timeout(Duration::from_secs(10), from.read_exact(&mut start))
         .await
-        .expect("the server kept reading")
-        .unwrap();
+        .expect("the server kept reading");
     writer.abort();
-    assert_eq!(&start, b"HTTP/1.1 413");
+    match answer {
+        Ok(_) => assert_eq!(&start, b"HTTP/1.1 413"),
+        // The server closed the connection with our data still unread. Windows
+        // then drops the answer that was already on its way.
+        Err(error) => assert!(
+            matches!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+            ),
+            "{error}"
+        ),
+    }
 }
 
 #[tokio::test]
