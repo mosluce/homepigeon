@@ -1,0 +1,165 @@
+## Context
+
+全新專案。動機與範圍見 [proposal.md](proposal.md)。影響設計的外部事實（2026-12-23 查閱）：
+
+| 事實 | 來源 |
+|---|---|
+| Reply token 只能用一次，應在一分鐘內使用；LINE 明言不要依賴此時限實作 | [Messaging API reference](https://developers.line.biz/en/reference/messaging-api/#send-reply-message) |
+| Loading 動畫 5–60 秒、可延續、僅限一對一 | [同上](https://developers.line.biz/en/reference/messaging-api/#display-a-loading-indicator) |
+| Reply 不計入訊息數，push 會計入 | [Pricing](https://developers.line.biz/en/docs/messaging-api/pricing/) |
+| Webhook URL 可用 API 設定，最多 1 分鐘生效 | [Messaging API reference](https://developers.line.biz/en/reference/messaging-api/#set-webhook-endpoint-url) |
+| `claude -p` 會執行工作目錄的 hooks 與 MCP server，即使該目錄從未被信任 | [Headless](https://code.claude.com/docs/en/headless) |
+| `--bare` 不載入 MCP、不使用訂閱登入，且未來會成為 `-p` 的預設 | [Headless](https://code.claude.com/docs/en/headless) |
+| `--permission-prompt-tool` 可由 MCP tool 回答權限請求 | [CLI reference](https://code.claude.com/docs/en/cli-reference) |
+| 第三方不得代使用者以訂閱憑證轉送請求；使用者可自行登入未修改的 Claude Code | [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance) |
+
+## Goals / Non-Goals
+
+**Goals:**
+
+- 一般使用者不需碰 terminal 以外的基礎設施設定，即可完成安裝到第一則回覆
+- 預設設定下不消耗 LINE 訊息額度
+- 任何故障都傾向不執行、不遺失結果
+- 加入第二個 channel 或 agent 時，不需修改核心流程
+
+**Non-Goals:**
+
+- 防禦已能以同一使用者身分執行程式的攻擊者
+- 高可用性或離線收訊
+- 動態載入第三方 plugin；adapter 在編譯時加入
+
+## Decisions
+
+### 1. 架構：單一 daemon，兩個 listener
+
+```
+LINE ─HTTPS─► cloudflared ─► public listener（webhook、healthz）
+                                    │ 驗簽、保存
+                                    ▼
+                                 SQLite ◄──────────────┐
+                                    │                  │
+瀏覽器 ─loopback─► console listener ─► Core ─► delivery ─► LINE API
+                        ▲           │
+                        │           ▼
+                        │      claude -p（子程序）
+                        │           │ 權限請求
+                        └── homepigeon mcp-approval（stdio MCP）
+```
+
+Public 與 console 使用不同 port 和不同 router。tunnel 只指向前者，因此設定錯誤也不會公開 console。替代方案是單一 port 以路徑區分，但只要一個路由疏漏就會外洩。
+
+### 2. Workspace 切分
+
+| crate | 職責 |
+|---|---|
+| `core` | 領域型別、`Channel` / `Agent` / `Tunnel` traits、狀態機 |
+| `store` | SQLite、migrations、祕密儲存 |
+| `channel-line` | 驗簽、LINE API、格式轉換 |
+| `agent-claude` | CLI 偵測、執行、輸出解析、approval MCP server |
+| `tunnel` | cloudflared 取得與監控、自備 URL |
+| `console` | 本機 web console |
+| `homepigeon` | CLI、daemon 組裝、自動啟動 |
+
+主要相依：`tokio`、`axum`、`reqwest`（rustls）、`sqlx`（SQLite，靜態連結）、`keyring`、`process-wrap`、`askama`。TLS 用 rustls，避免各平台的 OpenSSL 相依。Console 用伺服器端渲染並嵌入執行檔，不需前端建置流程。
+
+替代方案 Tauri 有原生視窗，但會增加各平台 WebView 相依，也不適用無桌面的 Linux。日後可包在現有 console 外層。
+
+### 3. 每則訊息啟動一個 `claude -p`
+
+```
+claude -p --output-format stream-json --verbose
+  --session-id <uuid> | --resume <id>
+  --permission-mode manual
+  --mcp-config <file> --permission-prompt-tool mcp__<server>__approve
+```
+
+- Prompt 走 stdin：不會出現在 process 列表，也避開 Windows `.cmd` 的引號問題
+- 以絕對路徑直接啟動，不經 shell
+- `--mcp-config` 為附加設定，不使用 `--strict-mcp-config`，以保留使用者的 MCP
+- 不使用 `--bare`，否則使用者的 MCP 與訂閱登入都會失效
+- 以 process group（Unix）與 Job Object（Windows）終止整個 process tree
+- 收到 init 事件後才保存 session ID，避免延續不存在的 session
+
+替代方案：
+
+- **常駐的 stream-json process**：啟動較快，但當機恢復、休眠與記憶體管理較複雜，待量測啟動延遲後再評估
+- **Agent SDK**：需內嵌 Node.js 或 Python，與單一執行檔的目標衝突
+- **直接呼叫 API**：失去使用者既有的登入與 MCP，偏離產品定位
+
+### 4. 權限核准走官方的 MCP 介面
+
+Broker 執行檔兼作 stdio MCP server（隱藏子命令 `mcp-approval`），由 `claude` 啟動。它以每次執行專屬的 token 連到 console listener 建立請求，並等待決定。
+
+- 該 token 只能建立請求與讀取該請求的決定，**不能核准**；即使 agent 讀到，也無法自行核准
+- 決定只來自擁有者的 LINE postback 或已登入的 console
+- 回傳單一 text block；允許時附上原始 `updatedInput`，以相容要求此欄位的版本
+- 核准等待期間定期送 progress，避免 MCP idle timeout；時限由 broker 控制
+
+替代方案是 SDK 使用的 stdio control protocol，可少一個 process，但 CLI 文件未將它列為給第三方直接使用的介面。
+
+### 5. 送達：待領結果為中心
+
+所有輸出先寫入 `outbox`，再由取得 reply token 的事件領取。
+
+```
+收到訊息 ─► loading ─► 50 秒內完成？─是─► reply 結果
+                           └否─► reply「處理中」+ 按鈕
+                                      │ 點擊或任何新訊息（新的 token）
+                                      ▼
+                              待核准請求 > 待領結果 > 繼續等待
+```
+
+- 50 秒是可調的預設值，不是正確性的依據。Token 失效時，結果仍在 outbox
+- 送出狀態為 `pending → sending → delivered`。`sending` 期間中斷則視為不確定，重送時標示可能重複
+- Reply API 沒有 idempotency key，因此選擇可能重複，而不是可能遺失
+
+替代方案是一直持有 token 直到完成再試，失敗才 push。這會少一次點擊，但結果是否免費取決於 LINE 未保證的時效；而預設關閉 push 時，使用者也不會知道執行仍在進行。
+
+### 6. MVP 只允許一個擁有者
+
+讓他人透過 broker 使用等同讓對方操作這台電腦，也可能構成代他人使用訂閱的情況。單一擁有者同時簡化安全與條款問題。Schema 仍以 `channel_id + sender_id` 識別寄件者，避免日後大改。
+
+### 7. Quick tunnel 為預設，但不是長期方案
+
+Quick tunnel 不需帳號，最適合首次體驗，但 URL 每次啟動都會改變，因此每次都要同步到 LINE。長期使用者由 console 引導改用 named tunnel。
+
+cloudflared 版本與各平台 SHA-256 編譯進執行檔，隨 broker 發佈更新。替代方案是雲端 relay，體驗更穩定，但專案方會經手訊息並承擔營運成本，不符合產品定位。
+
+### 8. 自動啟動使用使用者層級機制
+
+- macOS：LaunchAgent
+- Windows：Task Scheduler 的登入觸發；不使用 Windows Service，因其不在使用者 session 中，無法使用登入狀態
+- Linux：systemd user unit
+
+這些環境不會載入 shell profile，因此安裝時保存 `claude` 的絕對路徑與必要的 `PATH`。不保存其他環境變數，因其中可能有 API key；依賴環境變數的使用者會看到說明。
+
+### 9. 建置
+
+五個 target 都在 GitHub Actions 的原生 runner 建置與測試。Linux 使用 musl 靜態連結。不以交叉編譯作為 release 來源，因為 process tree、金鑰儲存與自動啟動都需要在真實平台測試。
+
+## Risks / Trade-offs
+
+- **[Prompt injection：agent 讀到的網頁或郵件誘導它執行操作]** → 權限預設詢問、不提供全部略過、核准畫面顯示實際輸入。使用者既有的 allow 規則仍會放行，console 需明確說明
+- **[LINE 帳號被盜等於電腦被操作]** → 權限核准只能降低影響，因為核准也在同一個 LINE 帳號。Console 可立即解除配對；後續評估高風險操作需本機確認
+- **[Agent 以同一使用者身分執行，經核准的 shell 指令可存取 broker 資料]** → 列為非目標並寫入安全文件；祕密存放於 OS 金鑰儲存區以減少意外外洩
+- **[`-p` 未來預設為 `--bare`]** → 啟動時偵測 MCP 與登入是否可用，CI 每日以最新 CLI 執行相容性測試；目前文件未見反向旗標，屬待追蹤風險
+- **[Anthropic 調整訂閱用於 `-p` 的規則]** → Broker 不處理計費，CLI 支援的登入方式都可使用；公開發行前取得確認
+- **[處理超過 50 秒需要多點一次]** → 接受此取捨以保證免費；可開啟 push
+- **[Quick tunnel 不穩定或被限制]** → 自動重啟、狀態顯示、引導使用 named tunnel
+- **[未簽章的執行檔在 Windows 與 macOS 會被警告]** → 限 beta 使用；正式版前以獨立 change 處理簽章與公證
+- **[LINE 內容經過 Cloudflare 與 LINE]** → 在設定流程與隱私說明中揭露
+
+## Migration Plan
+
+全新專案，無資料遷移。發佈順序為：內部 dogfood、公開 beta（標示未簽章）、簽章後的正式版。Beta 期間 rollback 以重新安裝前一版並還原遷移前備份進行。
+
+## 已決定事項
+
+- **名稱**：`homepigeon`。2026-12-23 查詢 crates.io、npm、Homebrew 與 GitHub 帳號皆無同名項目，網路搜尋未見同名產品；尚未做正式商標檢索
+- **授權**：開源，MIT OR Apache-2.0
+- **條款**：公開文件支持目前設計，依據與限制見 [docs/compliance.md](../../../docs/compliance.md)
+
+## Open Questions
+
+1. Anthropic 對 `docs/compliance.md` 中三個待確認問題的書面答覆；公開 beta 前必須取得
+2. 最低 Claude Code 版本，由 task 1.2 的實測決定

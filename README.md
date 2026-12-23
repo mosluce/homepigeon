@@ -1,0 +1,15 @@
+# homepigeon
+
+在自己的電腦上，用自己已登入的 AI agent CLI，從 LINE 等訊息通道與它對話。
+
+> 狀態：規格階段，尚無程式碼。第一個 change 見 [`openspec/changes/add-line-claude-mvp/`](openspec/changes/add-line-claude-mvp/)。
+
+- 技術棧：Rust，單一執行檔，支援 Windows、Linux、macOS
+- MVP：LINE 一對一聊天 + Claude Code + cloudflared tunnel
+- 規格流程：OpenSpec（`openspec list`、`openspec validate --all --strict`）
+
+## 授權
+
+以 MIT 或 Apache-2.0 雙授權釋出，使用者可任選其一。見 [LICENSE-MIT](LICENSE-MIT) 與 [LICENSE-APACHE](LICENSE-APACHE)。
+
+本專案是獨立的開源專案，與 Anthropic 及 LINE 沒有隸屬或背書關係。使用 Claude 訂閱的相關條款見 [docs/compliance.md](docs/compliance.md)。

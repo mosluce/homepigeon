@@ -1,0 +1,81 @@
+## 1. 先驗證關鍵假設
+
+- [ ] 1.1 寄出 `docs/compliance.md` 的詢問信，並將 Anthropic 的書面答覆記錄於該文件（公開 beta 的前置條件，不阻擋開發）
+- [ ] 1.2 在三個平台以真實 `claude` 驗證：stdin prompt、`--session-id` 與 `--resume`、保留使用者 MCP、`--permission-prompt-tool` 等待 10 分鐘後仍可允許；記錄最低版本
+- [ ] 1.3 驗證使用者設定為 `bypassPermissions` 時，`--permission-mode manual` 會覆寫它，且未預先允許的操作會觸發請求
+- [ ] 1.4 以測試 OA 驗證：50 秒時 reply、postback 取得新 token、loading 延續；記錄 token 實際時效
+- [ ] 1.5 量測 `claude -p` 冷啟動到第一個輸出的時間；若中位數超過 10 秒，重新評估 design 決策 3
+
+## 2. 專案骨架
+
+- [ ] 2.1 建立 Cargo workspace 與七個 crate，設定 `unsafe_code = "forbid"`、rustfmt、clippy
+- [ ] 2.2 建立 CI：Windows、Linux、macOS 執行 fmt、clippy、test 與相依套件稽核
+- [ ] 2.3 在 `core` 定義 `Channel`、`Agent`、`Tunnel` traits 與領域型別，並提供測試用 fake
+- [ ] 2.4 實作 CLI 命令（`run`、`open`、`service`）、各平台資料目錄、檔案權限與單一執行個體鎖
+- [ ] 2.5 設定 log，並以測試確認祕密、訊息與回覆不會出現
+
+## 3. 儲存
+
+- [ ] 3.1 建立 schema：events、runs、sessions、outbox、approvals、owner、settings
+- [ ] 3.2 實作 migration、遷移前備份與拒絕較新格式，並測試升級與降級
+- [ ] 3.3 以 OS 金鑰儲存區實作祕密儲存，加上 Linux 需同意的 0600 檔案備援；三平台測試
+- [ ] 3.4 實作保留期限清理與刪除紀錄
+
+## 4. LINE channel
+
+- [ ] 4.1 實作 public listener：body 上限、constant-time 驗簽、空事件、404 預設
+- [ ] 4.2 實作先保存再回應、`webhookEventId` 去重與重新啟動後的處理，並測試在各階段中止
+- [ ] 4.3 實作 LINE API client：reply、push、loading、bot info、webhook endpoint 的讀取、設定與測試
+- [ ] 4.4 實作事件篩選：一對一、文字、postback、不支援的類型、群組
+- [ ] 4.5 實作 Markdown 轉純文字與切分，測試 CJK、emoji、程式碼與 URL
+
+## 5. 配對
+
+- [ ] 5.1 實作配對碼的產生、過期、單次使用與錯誤次數限制
+- [ ] 5.2 實作寄件者檢查，並測試陌生人的內容不會保存或傳給 agent
+- [ ] 5.3 實作更換擁有者與解除配對，包含取消工作與隔離舊資料
+
+## 6. Agent 執行
+
+- [ ] 6.1 實作 `claude` 偵測、版本檢查、手動路徑與登入狀態錯誤（含 Windows 的 `.exe` 與 `.cmd`）
+- [ ] 6.2 實作子程序執行與 stream-json 解析，以 fake CLI 測試分段輸出、未知事件與異常結束
+- [ ] 6.3 測試特殊字元的 prompt 在三平台都原樣送達
+- [ ] 6.4 實作 process tree 終止，三平台測試孫程序也會結束
+- [ ] 6.5 實作 session 延續、`/new` 與 session 遺失處理
+- [ ] 6.6 實作依序佇列、`/stop`、`/status`、執行時限與中斷標記
+
+## 7. 送達
+
+- [ ] 7.1 實作 outbox 狀態機與領取順序，並以屬性測試確認結果不遺失、token 不重複使用
+- [ ] 7.2 實作 loading、50 秒處理中訊息、「查看結果」與「繼續」按鈕
+- [ ] 7.3 實作不確定送達的處理與可能重複標示
+- [ ] 7.4 實作 push 設定與額度用盡處理，並測試預設設定下從未呼叫 push
+
+## 8. 權限核准
+
+- [ ] 8.1 實作 `mcp-approval` stdio server，以及只能建立請求的單次執行 token
+- [ ] 8.2 實作請求狀態機：單次決定、逾時、工作結束與 broker 中止時拒絕
+- [ ] 8.3 實作 LINE 請求訊息、按鈕、截短標示與 console 決定
+- [ ] 8.4 安全測試：agent 持有的 token 無法核准、偽造與重播的 postback 無效
+
+## 9. Tunnel
+
+- [ ] 9.1 實作 cloudflared 偵測、經同意的下載、SHA-256 驗證與 macOS 解壓縮
+- [ ] 9.2 實作 quick tunnel、named tunnel 與自備 URL
+- [ ] 9.3 實作 webhook URL 同步、覆寫確認與「Use webhook」檢查
+- [ ] 9.4 實作健康檢查、漸增間隔重啟與結束清理，三平台測試休眠恢復
+
+## 10. Console
+
+- [ ] 10.1 實作 loopback listener、一次性連結、session、`Host` 與 `Origin` 檢查，並測試 CSRF 與 DNS rebinding
+- [ ] 10.2 實作可中途繼續的引導設定，包含工作目錄風險說明
+- [ ] 10.3 實作狀態、工作、權限請求、紀錄與設定頁面
+- [ ] 10.4 確認所有祕密在頁面與 API 都只顯示遮罩
+
+## 11. 發佈
+
+- [ ] 11.1 實作三平台的自動啟動安裝與移除，確認重新登入後可使用 `claude`
+- [ ] 11.2 建立 tag 觸發的 release workflow：五個 target、SHA-256、任一失敗即不發佈
+- [ ] 11.3 撰寫安裝、LINE OA 設定、安全模型與隱私說明
+- [ ] 11.4 在三平台的乾淨環境完成端對端驗證：安裝、設定、對話、長任務、核准、停止、休眠恢復、移除
+- [ ] 11.5 完成 `homepigeon` 的正式商標檢索與 task 1.1 後，才發佈公開 beta

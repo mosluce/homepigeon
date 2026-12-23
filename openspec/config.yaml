@@ -1,0 +1,17 @@
+schema: spec-driven
+
+context: |
+  Artifacts 以繁體中文撰寫，技術術語保留英文；需求句使用 SHALL / MUST
+  產品 homepigeon：安裝在個人電腦的 broker，把訊息通道（先做 LINE）接到使用者自行安裝並登入的 agent CLI（先做 Claude Code）
+  開源（MIT OR Apache-2.0）並公開發行；不是託管服務，專案方不經手使用者的訊息與憑證
+  後端技術棧：Rust，單一執行檔；設計與 tasks 必須涵蓋 Windows、Linux、macOS
+  Channel、Agent、Tunnel 必須是可插拔 adapter
+  Broker 不得讀取、儲存或轉送 agent 的登入憑證，不得修改 agent 執行檔
+  能傳訊息給 agent 等於能操作這台電腦：預設拒絕所有人，任何放寬都必須由擁有者在本機明確操作
+  產品名稱、logo 不得使用 Claude、Anthropic 或 LINE 的名稱與商標
+
+rules:
+  proposal:
+    - 必須列出不在範圍內的項目
+  tasks:
+    - 每項 task 必須可驗證；涉及 process、路徑、金鑰、服務的 task 必須在三個平台驗證
