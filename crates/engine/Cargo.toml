@@ -1,0 +1,30 @@
+[package]
+name = "homepigeon-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+base64.workspace = true
+homepigeon-agent-claude.workspace = true
+homepigeon-broker.workspace = true
+homepigeon-channel-line.workspace = true
+homepigeon-core.workspace = true
+homepigeon-store.workspace = true
+homepigeon-tunnel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "net"] }
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

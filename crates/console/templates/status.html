@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% import "macros.html" as macros %}
+{% block title %}狀態{% endblock %}
+{% block nav %}{% call macros::nav("status") %}{% endcall %}{% endblock %}
+{% block content %}
+<h1>狀態</h1>
+{% call macros::flash(flash) %}{% endcall %}
+<div id="status-live" data-live>
+{% if unfinished %}<p class="flash">還有設定沒有完成。<a href="setup">繼續設定</a></p>{% endif %}
+{% if !approvals.is_empty() %}
+<h2>等待你的決定</h2>
+{% for a in approvals %}
+<div class="card">
+<p>Agent 想使用 <strong>{{ a.tool }}</strong>：</p>
+<pre>{{ a.input }}</pre>
+<form class="row" method="post" action="decide"><input type="hidden" name="id" value="{{ a.id }}">
+<button name="decision" value="allow">允許這一次</button><button class="danger" name="decision" value="deny">拒絕</button></form>
+</div>
+{% endfor %}
+{% endif %}
+<h2>目前的工作</h2>
+{% if let Some(r) = running.as_ref() %}
+<ul class="parts">{% call macros::run(r) %}{% endcall %}</ul>
+<form method="post" action="stop"><input type="hidden" name="run" value="{{ r.id }}"><button class="danger">停止這個工作</button></form>
+{% else %}<p>沒有執行中的工作。</p>{% endif %}
+{% if queued > 0 %}<p>排隊中：{{ queued }} 則</p>{% endif %}
+</div>
+<div id="parts-live" data-live>
+<h2>連線</h2>
+<ul class="parts">{% for part in parts %}{% call macros::part(part) %}{% endcall %}{% endfor %}</ul>
+<h2>最近的工作</h2>
+{% if recent.is_empty() %}<p>還沒有紀錄。</p>{% else %}<ul class="parts">{% for r in recent %}{% call macros::run(r) %}{% endcall %}{% endfor %}</ul>{% endif %}
+</div>
+{% endblock %}

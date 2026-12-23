@@ -2,7 +2,7 @@
 
 在自己的電腦上，用自己已登入的 AI agent CLI，從 LINE 等訊息通道與它對話。
 
-> 狀態：開發初期，各部分尚未組裝，還不能收發訊息。第一個 change 見 [`openspec/changes/add-line-claude-mvp/`](openspec/changes/add-line-claude-mvp/)。
+> 狀態：開發初期。各部分已組裝，可在本機 console 完成設定，但尚未以真實的 LINE 官方帳號驗證，也還沒有可下載的版本。第一個 change 見 [`openspec/changes/add-line-claude-mvp/`](openspec/changes/add-line-claude-mvp/)。
 
 - 技術棧：Rust，單一執行檔，支援 Windows、Linux、macOS
 - MVP：LINE 一對一聊天 + Claude Code + cloudflared tunnel
@@ -14,6 +14,7 @@
 
 ```sh
 cargo run -- run                  # 啟動 broker，Ctrl-C 結束
+cargo run -- open                 # 在另一個終端機開啟主控台
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check
@@ -28,8 +29,9 @@ cargo deny check
 | `agent-claude` | 尋找並執行 Claude Code、解析輸出、終止 process tree |
 | `process` | 尋找、啟動與終止其他程式 |
 | `tunnel` | cloudflared 的下載、執行與監控，以及自備 URL |
-| `console` | 本機 web console（未實作） |
-| `homepigeon` | CLI、資料目錄、log、daemon 組裝 |
+| `engine` | 依設定組裝並執行 channel、broker、agent 與 tunnel，提供 console 使用的操作 |
+| `console` | 本機 web console：登入、引導設定、狀態、權限請求、紀錄與設定 |
+| `homepigeon` | CLI、資料目錄、log、`open` |
 
 ## 授權
 

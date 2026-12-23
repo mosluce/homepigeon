@@ -30,7 +30,7 @@ impl SecretName {
 
 /// Never carries the underlying error, because some keychain errors include
 /// the stored bytes.
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum SecretError {
     /// Nothing can be stored here, for example Linux without a Secret Service.
     #[error("the system keychain is not available: {0}")]

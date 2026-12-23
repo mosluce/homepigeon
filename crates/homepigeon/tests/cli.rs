@@ -99,11 +99,34 @@ fn a_damaged_database_stops_the_broker_with_a_reason() {
 #[test]
 fn unfinished_commands_fail_instead_of_pretending_to_work() {
     let root = tempfile::tempdir().unwrap();
-    for args in [&["open"][..], &["service", "install"]] {
-        let output = homepigeon(root.path()).args(args).output().unwrap();
-        assert_eq!(output.status.code(), Some(1));
-        assert!(stderr(&output).contains("not implemented"));
-    }
+    let install = ["service", "install"];
+    let output = homepigeon(root.path()).args(install).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("not implemented"));
+}
+
+#[test]
+fn open_needs_a_running_broker_and_gives_a_link_to_it() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("data");
+    let open = || homepigeon(&dir).args(["open", "--print"]).output().unwrap();
+    let output = open();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("not running"));
+
+    let broker = start(&dir);
+    let output = open();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("/login?link=") && text.contains("ssh -L "));
+    assert!(!logs(&dir).contains("login?link="));
+
+    // What a killed broker leaves behind leads nowhere.
+    drop(broker);
+    assert!(dir.join("console.json").exists());
+    let output = open();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("not running"));
 }
 
 #[test]
@@ -144,6 +167,21 @@ mod unix {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    #[test]
+    fn a_broker_that_is_asked_to_end_cleans_up() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("data");
+        let mut broker = start(&dir);
+        let access = dir.join("console.json");
+        let mode = fs::metadata(&access).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let pid = broker.0.id().to_string();
+        assert!(Command::new("kill").arg(pid).status().unwrap().success());
+        assert!(broker.0.wait().unwrap().success());
+        assert!(!access.exists());
+        assert!(logs(&dir).contains("broker stopped"));
+    }
 
     #[test]
     fn a_new_data_directory_is_private() {

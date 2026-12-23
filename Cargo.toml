@@ -13,12 +13,18 @@ publish = false
 [workspace.dependencies]
 # internal
 homepigeon-agent-claude = { path = "crates/agent-claude" }
+homepigeon-broker = { path = "crates/broker" }
+homepigeon-channel-line = { path = "crates/channel-line" }
+homepigeon-console = { path = "crates/console" }
 homepigeon-core = { path = "crates/core" }
+homepigeon-engine = { path = "crates/engine" }
 homepigeon-process = { path = "crates/process" }
 homepigeon-store = { path = "crates/store" }
+homepigeon-tunnel = { path = "crates/tunnel" }
 
 # external
 anyhow = "1.0.104"
+askama = "0.16.1"
 async-trait = "0.1.92"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 base64 = "0.23.1"

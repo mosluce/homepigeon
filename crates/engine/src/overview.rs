@@ -1,0 +1,114 @@
+//! Everything the console shows about the current state.
+
+use homepigeon_broker::{PUSH, PUSH_QUOTA_EXHAUSTED, Push, WORKING_DIR};
+use homepigeon_channel_line::link::REPLACED_WEBHOOK;
+use homepigeon_core::sensitive::Sensitive;
+use homepigeon_store::{PairingStatus, PendingApproval, RunRecord};
+
+use crate::{
+    AGENT_PROGRAM, AgentState, Download, Engine, LINE_ACCOUNT, LINK_VERIFIED, LineAccount,
+    LineState, PublicSettings, PublicState, Refused, YES, lock,
+};
+
+/// The steps of the setup, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Step {
+    Agent,
+    WorkingDir,
+    Line,
+    Public,
+    Pairing,
+}
+
+pub struct Overview {
+    pub agent: AgentState,
+    pub agent_program: Option<String>,
+    pub working_dir: Option<String>,
+    pub working_dir_exists: bool,
+    pub account: Option<LineAccount>,
+    pub no_keychain: bool,
+    pub line: LineState,
+    pub public: PublicSettings,
+    pub public_state: PublicState,
+    pub download: Download,
+    /// The webhook of another service that the owner replaced.
+    pub replaced_webhook: Option<String>,
+    /// LINE has reached this computer with the current settings.
+    pub verified: bool,
+    pub paired: bool,
+    pub pairing: PairingStatus,
+    /// Only while it can be used.
+    pub pairing_code: Option<Sensitive<String>>,
+    pub push: Push,
+    pub push_quota_exhausted: bool,
+    pub running: Option<RunRecord>,
+    pub queued: u32,
+    pub approvals: Vec<PendingApproval>,
+}
+
+impl Overview {
+    /// The first step that is not finished. Only what the owner has to do
+    /// counts, so a short interruption does not start the setup again.
+    pub fn next_step(&self) -> Option<Step> {
+        [
+            (Step::Agent, self.agent_program.is_some()),
+            (Step::WorkingDir, self.working_dir.is_some()),
+            (Step::Line, self.account.is_some()),
+            (Step::Public, self.public.kind.is_some() && self.verified),
+            (Step::Pairing, self.paired),
+        ]
+        .into_iter()
+        .find_map(|(step, done)| (!done).then_some(step))
+    }
+}
+
+impl Engine {
+    pub async fn overview(&self) -> Result<Overview, Refused> {
+        let public = self.public_settings().await?;
+        let mut overview = self
+            .db(move |store| {
+                let working_dir = store.setting(WORKING_DIR)?;
+                Ok(Overview {
+                    agent: AgentState::Checking,
+                    agent_program: store.setting(AGENT_PROGRAM)?,
+                    working_dir_exists: working_dir
+                        .as_ref()
+                        .is_some_and(|dir| std::path::Path::new(dir).is_dir()),
+                    working_dir,
+                    account: store
+                        .setting(LINE_ACCOUNT)?
+                        .as_deref()
+                        .and_then(LineAccount::parse),
+                    no_keychain: false,
+                    line: LineState::NotConfigured,
+                    public,
+                    public_state: PublicState::NotConfigured,
+                    download: Download::Idle,
+                    replaced_webhook: store.setting(REPLACED_WEBHOOK)?,
+                    verified: store.setting(LINK_VERIFIED)?.as_deref() == Some(YES),
+                    paired: false,
+                    pairing: PairingStatus::Idle,
+                    pairing_code: None,
+                    push: Push::from_setting(store.setting(PUSH)?.as_deref()),
+                    push_quota_exhausted: store
+                        .setting(PUSH_QUOTA_EXHAUSTED)?
+                        .is_some_and(|since| !since.is_empty()),
+                    running: store.running_run()?,
+                    queued: store.workload()?.queued,
+                    approvals: store.pending_approvals()?,
+                })
+            })
+            .await?;
+        overview.agent = self.agent.state.borrow().clone();
+        overview.no_keychain = *lock(&self.no_keychain);
+        overview.line = self.line.borrow().clone();
+        overview.public_state = self.public_state();
+        overview.download = self.download_state();
+        overview.paired = self.gatekeeper.owner().borrow().is_some();
+        overview.pairing = self.gatekeeper.pairing_status();
+        if matches!(overview.pairing, PairingStatus::Waiting { .. }) {
+            overview.pairing_code = lock(&self.pairing_code).clone();
+        }
+        Ok(overview)
+    }
+}

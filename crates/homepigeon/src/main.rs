@@ -1,6 +1,7 @@
 mod cli;
 mod data_dir;
 mod logging;
+mod open;
 
 use std::process::ExitCode;
 

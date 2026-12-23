@@ -58,7 +58,7 @@ impl Decision {
     }
 }
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum AgentError {
     #[error("the agent program was not found")]
     NotFound,

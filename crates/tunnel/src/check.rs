@@ -82,6 +82,10 @@ async fn fetch(address: &str, server: Option<(&str, SocketAddr)>) -> Option<(u16
     if let Some((host, server)) = server {
         client = client.resolve(host, server);
     }
+    if address.starts_with("http://") {
+        // On this computer, where a proxy would not find it.
+        client = client.no_proxy();
+    }
     let mut response = client.build().ok()?.get(address).send().await.ok()?;
     let status = response.status().as_u16();
     let mut answer = Vec::new();

@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% import "macros.html" as macros %}
+{% block title %}設定{% endblock %}
+{% block nav %}{% call macros::nav("") %}{% endcall %}{% endblock %}
+{% block step %}{{ step }}{% endblock %}
+{% block content %}
+{% call macros::flash(f.flash) %}{% endcall %}
+{% if step == "finished" %}
+<h1>設定完成</h1>
+<p>現在可以從 LINE 傳送訊息給官方帳號，由這台電腦上的 agent 回覆。</p>
+<ul>
+<li><code>/new</code> 開始新的對話</li>
+<li><code>/stop</code> 停止目前的工作</li>
+<li><code>/status</code> 查看狀態</li>
+</ul>
+<p>執行超過約 50 秒時，會先收到「查看結果」按鈕，點一下就能取得回覆。電腦休眠或關機時收不到訊息。</p>
+<p><a href="status">查看狀態</a></p>
+{% else %}
+<h1>開始使用</h1>
+<ol class="steps">{% for (name, state) in steps %}<li class="{{ state }}"{% if *state == "now" %} aria-current="step"{% endif %}>{{ name }}{% if *state == "done" %} ✓{% endif %}</li>{% endfor %}</ol>
+<section>
+{% if step == "agent" %}<h2>確認 Agent</h2>{% include "forms/agent.html" %}
+{% else if step == "working-dir" %}<h2>選擇工作目錄</h2>{% include "forms/working_dir.html" %}
+{% else if step == "line" %}<h2>連結 LINE 官方帳號</h2>{% include "forms/line.html" %}
+{% else if step == "public" %}<h2>取得公開網址</h2>{% include "forms/public.html" %}
+{% else %}<h2>配對你的 LINE 帳號</h2>{% include "forms/pairing.html" %}{% endif %}
+</section>
+<p class="muted">可以隨時離開，下次會從這一步繼續。已完成的步驟可在<a href="settings">設定</a>修改。</p>
+<div id="setup-live" data-live></div>
+{% endif %}
+{% endblock %}

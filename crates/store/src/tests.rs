@@ -262,6 +262,45 @@ fn clean_up_removes_only_expired_data() {
 }
 
 #[test]
+fn the_console_sees_runs_with_everything_that_belongs_to_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    for (n, state) in [(1, "succeeded"), (2, "failed"), (3, "running")] {
+        add_run(&store, n, state, n * 1000, &format!("text {n}"));
+    }
+    sql(
+        &store,
+        "INSERT INTO run_tool_servers VALUES (2, 'Gmail', 'needs-auth')",
+    );
+    let ids = |before, limit| -> Vec<_> {
+        let runs = store.recent_runs(before, limit).unwrap();
+        runs.iter().map(|run| run.id).collect()
+    };
+    assert_eq!(ids(None, 2), [3, 2]);
+    assert_eq!(ids(Some(2), 2), [1]);
+    assert_eq!(store.running_run().unwrap().unwrap().id, 3);
+
+    let RunDetails {
+        run,
+        messages,
+        approvals,
+    } = store.run_details(2).unwrap().unwrap();
+    assert_eq!(run.state, RunState::Failed);
+    assert_eq!(run.prompt.expose(), "text 2");
+    assert_eq!(run.finished_at, Some(UNIX_EPOCH + Duration::from_secs(2)));
+    assert_eq!(run.missing[0].name, "Gmail");
+    assert_eq!(
+        messages,
+        [homepigeon_core::sensitive::Sensitive::new(
+            "text 2".to_string()
+        )]
+    );
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0].1, ApprovalState::Allowed);
+    assert!(store.run_details(9).unwrap().is_none());
+}
+
+#[test]
 fn erasing_history_leaves_no_trace_on_disk() {
     let dir = tempfile::tempdir().unwrap();
     {

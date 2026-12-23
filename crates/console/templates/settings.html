@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% import "macros.html" as macros %}
+{% block title %}設定{% endblock %}
+{% block nav %}{% call macros::nav("settings") %}{% endcall %}{% endblock %}
+{% block content %}
+<h1>設定</h1>
+{% call macros::flash(f.flash) %}{% endcall %}
+<section><h2>Agent</h2>{% include "forms/agent.html" %}</section>
+<section><h2>工作目錄</h2>{% include "forms/working_dir.html" %}</section>
+<section><h2>LINE 官方帳號</h2>{% include "forms/line.html" %}</section>
+<section><h2>公開網址</h2>{% include "forms/public.html" %}</section>
+<section><h2>配對</h2>{% include "forms/pairing.html" %}</section>
+<section><h2>主動通知</h2>
+<p>預設只用免費的回覆訊息。開啟後會主動傳送訊息，<strong>會消耗官方帳號的訊息額度</strong>，超過方案額度可能產生費用或無法傳送。</p>
+<form method="post" action="push">
+<label class="check"><input type="radio" name="push" value="off"{% if f.push_is("off") %} checked{% endif %}>關閉</label>
+<label class="check"><input type="radio" name="push" value="approvals"{% if f.push_is("approvals") %} checked{% endif %}>只通知權限請求</label>
+<label class="check"><input type="radio" name="push" value="approvals_and_results"{% if f.push_is("approvals_and_results") %} checked{% endif %}>通知權限請求與完成的結果</label>
+<button>儲存</button>
+</form></section>
+{% endblock %}

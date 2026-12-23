@@ -69,10 +69,10 @@
 
 ## 10. Console
 
-- [ ] 10.1 實作 loopback listener、一次性連結、session、`Host` 與 `Origin` 檢查，並測試 CSRF 與 DNS rebinding
-- [ ] 10.2 實作可中途繼續的引導設定，包含工作目錄風險說明
-- [ ] 10.3 實作狀態、工作、權限請求、紀錄與設定頁面
-- [ ] 10.4 確認所有祕密在頁面與 API 都只顯示遮罩
+- [x] 10.1 實作 loopback listener、一次性連結、session、`Host` 與 `Origin` 檢查，並測試 CSRF 與 DNS rebinding
+- [x] 10.2 實作可中途繼續的引導設定，包含工作目錄風險說明
+- [x] 10.3 實作狀態、工作、權限請求、紀錄與設定頁面
+- [x] 10.4 確認所有祕密在頁面與 API 都只顯示遮罩
 
 ## 11. 發佈
 

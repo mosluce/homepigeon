@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% import "macros.html" as macros %}
+{% block title %}確認工作目錄{% endblock %}
+{% block nav %}{% call macros::nav("") %}{% endcall %}{% endblock %}
+{% block content %}
+<h1>確認工作目錄</h1>
+{% call macros::flash(flash) %}{% endcall %}
+<p><code>{{ path }}</code></p>
+<div class="warning">
+<p><strong>選擇之前請先了解</strong></p>
+<ul>
+<li>Agent 可以讀取這個資料夾的內容，並依你的權限設定修改檔案或執行指令。</li>
+<li>這個資料夾裡的 Claude Code 設定會直接生效：hooks 與 MCP server <strong>會自動執行</strong>，已允許的操作<strong>不會再詢問你</strong>。只選擇你信任的資料夾。</li>
+{% if project_files.is_empty() %}<li>目前沒有在這個資料夾找到這類設定。</li>
+{% else %}<li><strong>這個資料夾已有這類設定，請先確認內容：</strong>{% for file in project_files %} <code>{{ file }}</code>{% endfor %}</li>{% endif %}
+{% if broad %}<li><strong>這個資料夾包含你的整個家目錄或更大的範圍</strong>，建議改用專用資料夾。</li>{% endif %}
+</ul></div>
+<form method="post" action="working-dir"><input type="hidden" name="path" value="{{ path }}">
+<label class="check"><input type="checkbox" name="confirmed" value="yes" required>我了解並信任這個資料夾</label>
+<div class="row"><button>使用這個資料夾</button> <a href="./">返回</a></div></form>
+{% endblock %}

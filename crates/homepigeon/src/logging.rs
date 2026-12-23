@@ -14,6 +14,8 @@ const KEEP_DAYS: usize = 7;
 
 /// Keep the guard alive for as long as logs should be written.
 pub fn init(dir: &Path) -> anyhow::Result<WorkerGuard> {
+    // Looking for old files complains if there is no directory yet.
+    std::fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
     let file = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix("homepigeon")

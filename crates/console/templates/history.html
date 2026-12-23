@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% import "macros.html" as macros %}
+{% block title %}紀錄{% endblock %}
+{% block nav %}{% call macros::nav("history") %}{% endcall %}{% endblock %}
+{% block content %}
+<h1>紀錄</h1>
+{% call macros::flash(flash) %}{% endcall %}
+{% if runs.is_empty() %}<p>沒有紀錄。</p>{% else %}<ul class="parts">{% for r in runs %}{% call macros::run(r) %}{% endcall %}{% endfor %}</ul>{% endif %}
+{% if let Some(id) = older %}<p><a href="history?before={{ id }}">更早的紀錄</a></p>{% endif %}
+<section><h2>刪除紀錄</h2>
+<p>刪除 homepigeon 保存的所有訊息、結果與權限請求，包含尚未送達的結果。執行中與排隊中的工作會保留。</p>
+<p class="muted">Claude Code 自己保存的對話不受影響，需另外在 Claude Code 刪除。LINE 上的訊息也不受影響。</p>
+<form method="post" action="erase-history">
+<label class="check"><input type="checkbox" name="confirmed" value="yes" required>我了解刪除後無法復原</label>
+<button class="danger">刪除所有紀錄</button></form></section>
+{% endblock %}

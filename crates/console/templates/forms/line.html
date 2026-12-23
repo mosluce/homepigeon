@@ -1,0 +1,26 @@
+{% if f.o.no_keychain %}
+<div class="warning">
+<p><strong>這台電腦沒有可用的金鑰服務（Secret Service）</strong></p>
+<p>可以改存在只有你能讀取的檔案（權限 0600），但內容<strong>沒有加密</strong>：以你的身分執行的程式，以及能讀取磁碟或備份的人，都可能取得 LINE 憑證與 tunnel token。較安全的做法是安裝並解鎖 GNOME Keyring 或 KWallet，再重新儲存憑證。</p>
+<form method="post" action="secrets-file">
+<label class="check"><input type="checkbox" name="confirmed" value="yes" required>我了解風險，同意存放在未加密的檔案</label>
+<button class="danger">改存在檔案</button>
+</form>
+</div>
+{% endif %}
+{% if let Some(account) = f.o.account.as_ref() %}
+<p>已連結「{{ account.name }}」（{{ account.basic_id }}）</p>
+<p class="muted">Channel secret：••••••••　Channel access token：••••••••</p>
+<p class="muted">改用另一個官方帳號時，會解除目前的配對。</p>
+{% endif %}
+<ol>
+<li>在 <a href="https://developers.line.biz/console/" target="_blank" rel="noreferrer">LINE Developers Console</a> 開啟官方帳號的 Messaging API channel。</li>
+<li>從 Basic settings 分頁複製 Channel secret。</li>
+<li>從 Messaging API 分頁最下方發行並複製 Channel access token（long-lived）。</li>
+</ol>
+<form method="post" action="line" autocomplete="off">
+<label>Channel secret<input type="password" name="channel_secret" required autocomplete="off"></label>
+<label>Channel access token<input type="password" name="access_token" required autocomplete="off"></label>
+<button>驗證並儲存</button>
+</form>
+<p class="muted">憑證只會{% if f.o.no_keychain %}保存在這台電腦{% else %}存放在這台電腦的金鑰儲存區{% endif %}，並只用來連線到 LINE。</p>

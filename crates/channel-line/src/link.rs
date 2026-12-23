@@ -62,7 +62,7 @@ impl Default for Pace {
 }
 
 pub struct WebhookLink {
-    client: Client,
+    client: Arc<Client>,
     store: Arc<Store>,
     pace: Pace,
     consent: Notify,
@@ -77,7 +77,7 @@ enum LinkError {
 }
 
 impl WebhookLink {
-    pub fn new(client: Client, store: Arc<Store>, pace: Pace) -> Self {
+    pub fn new(client: Arc<Client>, store: Arc<Store>, pace: Pace) -> Self {
         Self {
             client,
             store,
@@ -204,6 +204,11 @@ impl WebhookLink {
         }
         if tested.as_deref() != Some(url) {
             let test = self.client.test_webhook(url).await?;
+            if test.status_code == 401 {
+                return Ok(LinkState::Problem(
+                    "簽章不符，channel secret 可能有誤，請重新設定。".into(),
+                ));
+            }
             if !test.success {
                 let reason = format!("{} {}", test.reason, test.detail);
                 return Ok(LinkState::Problem(format!(

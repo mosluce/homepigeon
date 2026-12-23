@@ -1,0 +1,5 @@
+<p>Agent 會在這個資料夾裡工作。建議為它建立一個專用資料夾，不要選整個家目錄。</p>
+<form method="post" action="working-dir">
+<label>資料夾的絕對路徑<input type="text" name="path" required value="{% if f.flash.error && !f.flash.input.is_empty() %}{{ f.flash.input }}{% else %}{{ f.o.working_dir.as_deref().unwrap_or_default() }}{% endif %}"></label>
+<button>下一步</button>
+</form>

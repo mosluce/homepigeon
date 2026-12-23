@@ -30,7 +30,11 @@ use tokio::sync::{Mutex, Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::delivery::Ticket;
-pub use crate::delivery::{PUSH, PUSH_QUOTA_EXHAUSTED, Push};
+pub use crate::{
+    approval::{show_input, visible},
+    delivery::{PUSH, PUSH_QUOTA_EXHAUSTED, Push},
+    text::agent_error,
+};
 
 /// The setting that holds the directory the agent works in. There is no
 /// default, because the agent runs the hooks and tool servers configured there.
@@ -79,6 +83,7 @@ pub struct Broker {
 }
 
 struct Current {
+    id: i64,
     since: Instant,
     stop: CancellationToken,
 }
@@ -161,6 +166,20 @@ impl Broker {
             .await?;
         self.decided.send_replace(());
         Ok(decided)
+    }
+
+    /// Stops a run in the name of the owner, for the local console. Returns
+    /// `false` if it is not running, so that a late click stops nothing else.
+    pub async fn stop(&self, run: i64) -> Result<bool, StoreError> {
+        let current = self.current.lock().await;
+        let Some(current) = current.as_ref().filter(|current| current.id == run) else {
+            return Ok(false);
+        };
+        // From here on nothing can be approved.
+        self.db(Store::void_approvals).await?;
+        current.stop.cancel();
+        self.decided.send_replace(());
+        Ok(true)
     }
 
     async fn db<T: Send + 'static>(
@@ -282,6 +301,7 @@ impl Broker {
                 Ok(Some(run)) => {
                     let stop = CancellationToken::new();
                     *current = Some(Current {
+                        id: run.id,
                         since: Instant::now(),
                         stop: stop.clone(),
                     });

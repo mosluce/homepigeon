@@ -122,13 +122,23 @@ impl Store {
         if !mark_handled(&transaction, event)? {
             return Ok(false);
         }
-        transaction.execute(
-            "UPDATE approvals SET state = 'void', decided_at = ?1 WHERE state = 'pending'",
-            [unix_millis(SystemTime::now())],
-        )?;
+        void_pending(&transaction)?;
         transaction.commit()?;
         Ok(true)
     }
+
+    /// For the local console: like [`Self::stop_requested`], without an event.
+    pub fn void_approvals(&self) -> Result<()> {
+        Ok(void_pending(&self.connection())?)
+    }
+}
+
+fn void_pending(connection: &Connection) -> rusqlite::Result<()> {
+    connection.execute(
+        "UPDATE approvals SET state = 'void', decided_at = ?1 WHERE state = 'pending'",
+        [unix_millis(SystemTime::now())],
+    )?;
+    Ok(())
 }
 
 fn decide(

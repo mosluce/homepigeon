@@ -98,7 +98,7 @@ impl Fixture {
             retry: quick,
             longest_retry: quick,
         };
-        let link = Arc::new(WebhookLink::new(client, store.clone(), pace));
+        let link = Arc::new(WebhookLink::new(Arc::new(client), store.clone(), pace));
         let (tunnel, status) = watch::channel(TunnelStatus::Starting);
         let (sender, state) = watch::channel(LinkState::NoTunnel);
         let shutdown = CancellationToken::new();

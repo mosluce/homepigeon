@@ -1,0 +1,764 @@
+//! Uses the console the way a browser does, with everything outside this
+//! process replaced.
+
+use std::{
+    collections::HashMap,
+    io::{self, Write},
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
+};
+
+use async_trait::async_trait;
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    routing::{get, post},
+};
+use base64::{Engine as _, prelude::BASE64_STANDARD};
+use hmac::{Hmac, KeyInit, Mac};
+use homepigeon_console::Console;
+use homepigeon_core::{
+    agent::{ApprovalId, ApprovalRequest},
+    sensitive::Sensitive,
+    testing::{FakeAgent, FakeTunnel},
+    tunnel::{Tunnel, TunnelError, TunnelStatus},
+};
+use homepigeon_engine::{Engine, Fakes, LineState};
+use homepigeon_store::{
+    Store,
+    secrets::{SecretError, SecretName, SecretStore},
+};
+use reqwest::{Client, RequestBuilder, Response};
+use serde_json::{Value, json};
+use sha2::Sha256;
+use tokio::{net::TcpListener, sync::watch};
+use tokio_util::sync::CancellationToken;
+
+const SECRET: &str = "0123456789abcdef0123456789abcdef";
+const TOKEN: &str = "PRIVATE-access-token";
+const OTHER_WEBHOOK: &str = "https://other.example/hook";
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What all tests in this file logged at the default level.
+static LOG: LazyLock<Log> = LazyLock::new(|| {
+    let log = Log::default();
+    let writer = log.clone();
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(move || writer.clone())
+        .init();
+    log
+});
+
+#[derive(Default)]
+struct Memory(Mutex<HashMap<&'static str, Sensitive<String>>>);
+
+fn key(name: SecretName) -> &'static str {
+    match name {
+        SecretName::LineChannelSecret => "secret",
+        SecretName::LineAccessToken => "token",
+        SecretName::TunnelToken => "tunnel",
+    }
+}
+
+impl SecretStore for Memory {
+    fn get(&self, name: SecretName) -> Result<Option<Sensitive<String>>, SecretError> {
+        Ok(self.0.lock().unwrap().get(key(name)).cloned())
+    }
+
+    fn set(&self, name: SecretName, value: &Sensitive<String>) -> Result<(), SecretError> {
+        self.0.lock().unwrap().insert(key(name), value.clone());
+        Ok(())
+    }
+
+    fn delete(&self, name: SecretName) -> Result<(), SecretError> {
+        self.0.lock().unwrap().remove(key(name));
+        Ok(())
+    }
+}
+
+/// Never gets a URL.
+struct DeadTunnel;
+
+#[async_trait]
+impl Tunnel for DeadTunnel {
+    async fn run(
+        &self,
+        _: std::net::SocketAddr,
+        status: watch::Sender<TunnelStatus>,
+        shutdown: CancellationToken,
+    ) -> Result<(), TunnelError> {
+        status.send_replace(TunnelStatus::Offline {
+            reason: "it is dead".into(),
+        });
+        shutdown.cancelled().await;
+        Ok(())
+    }
+}
+
+/// LINE's side.
+struct Line {
+    webhook: String,
+    bot: &'static str,
+    replies: Vec<String>,
+}
+
+type Shared = Arc<Mutex<Line>>;
+
+async fn start_line(line: Shared) -> String {
+    async fn info(State(line): State<Shared>, headers: HeaderMap) -> (StatusCode, Json<Value>) {
+        if headers["authorization"] != format!("Bearer {TOKEN}") {
+            return (StatusCode::UNAUTHORIZED, Json(json!({ "message": "no" })));
+        }
+        let bot = line.lock().unwrap().bot;
+        let info = json!({ "userId": bot, "basicId": "@pigeon", "displayName": "<b>Pigeon</b>" });
+        (StatusCode::OK, Json(info))
+    }
+    async fn endpoint(State(line): State<Shared>) -> Json<Value> {
+        Json(json!({ "endpoint": line.lock().unwrap().webhook, "active": true }))
+    }
+    async fn set_endpoint(State(line): State<Shared>, Json(body): Json<Value>) -> Json<Value> {
+        line.lock().unwrap().webhook = body["endpoint"].as_str().unwrap().into();
+        Json(json!({}))
+    }
+    async fn reply(State(line): State<Shared>, Json(body): Json<Value>) -> Json<Value> {
+        line.lock()
+            .unwrap()
+            .replies
+            .push(body["messages"].to_string());
+        Json(json!({}))
+    }
+    let app = Router::new()
+        .route("/v2/bot/info", get(info))
+        .route(
+            "/v2/bot/channel/webhook/endpoint",
+            get(endpoint).put(set_endpoint),
+        )
+        .route(
+            "/v2/bot/channel/webhook/test",
+            post(async || Json(json!({ "success": true, "statusCode": 200 }))),
+        )
+        .route("/v2/bot/message/reply", post(reply))
+        .route(
+            "/v2/bot/chat/loading/start",
+            post(async || (StatusCode::ACCEPTED, Json(json!({})))),
+        )
+        .with_state(line);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    url
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    line: Shared,
+    engine: Arc<Engine>,
+    http: Client,
+    /// Without the slash at the end.
+    url: String,
+    origin: String,
+    key: String,
+    cookie: String,
+    shutdown: CancellationToken,
+    events: Mutex<u32>,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+    }
+}
+
+fn keychain() -> Result<Arc<dyn SecretStore>, SecretError> {
+    Ok(Arc::new(Memory::default()))
+}
+
+impl Fixture {
+    async fn new(
+        approval: Option<ApprovalRequest>,
+        secrets: Result<Arc<dyn SecretStore>, SecretError>,
+    ) -> Self {
+        let tunnel = FakeTunnel {
+            public_url: "https://fake.example".into(),
+        };
+        Self::with_tunnel(approval, secrets, Arc::new(tunnel)).await
+    }
+
+    async fn with_tunnel(
+        approval: Option<ApprovalRequest>,
+        secrets: Result<Arc<dyn SecretStore>, SecretError>,
+        tunnel: Arc<dyn Tunnel>,
+    ) -> Self {
+        LazyLock::force(&LOG);
+        let line = Arc::new(Mutex::new(Line {
+            webhook: String::new(),
+            bot: "bot-1",
+            replies: Vec::new(),
+        }));
+        let fakes = Fakes {
+            line_api: start_line(line.clone()).await,
+            secrets,
+            agent: Arc::new(FakeAgent { approval }),
+            tunnel,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let engine = Engine::for_test(store, dir.path().into(), fakes).unwrap();
+        let engine = Arc::new(engine);
+        let console = Console::bind(engine.clone()).await.unwrap();
+        let shutdown = CancellationToken::new();
+        let mut fixture = Self {
+            dir,
+            line,
+            http: Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap(),
+            url: console.url().trim_end_matches('/').to_string(),
+            origin: format!("http://{}", console.address()),
+            key: console.key().expose().clone(),
+            cookie: String::new(),
+            shutdown: shutdown.clone(),
+            events: Mutex::new(0),
+            engine: engine.clone(),
+        };
+        tokio::spawn(console.serve(shutdown.clone()));
+        tokio::spawn(async move { engine.run(shutdown).await });
+        let login = fixture.http.get(fixture.link().await).send().await.unwrap();
+        assert_eq!(login.status(), 303);
+        let cookie = login.headers()["set-cookie"].to_str().unwrap();
+        assert!(cookie.ends_with("; HttpOnly; SameSite=Strict"), "{cookie}");
+        let path = fixture.url.strip_prefix(&fixture.origin).unwrap();
+        assert!(cookie.contains(&format!("; Path={path}/;")), "{cookie}");
+        fixture.cookie = cookie.split(';').next().unwrap().to_string();
+        fixture
+    }
+
+    /// With every step of the setup done, for the user `me`.
+    async fn ready(approval: Option<ApprovalRequest>) -> Self {
+        let f = Self::new(approval, keychain()).await;
+        f.wait_for("setup", "選擇工作目錄").await;
+        let work = f.dir.path().to_str().unwrap().to_string();
+        f.act("working-dir", &[("path", &work), ("confirmed", "yes")])
+            .await;
+        f.act(
+            "line",
+            &[("channel_secret", SECRET), ("access_token", TOKEN)],
+        )
+        .await;
+        f.act("public", &[("kind", "quick"), ("port", "0")]).await;
+        f.wait_for("setup", "配對你的 LINE 帳號").await;
+        f.pair("me").await;
+        f
+    }
+
+    async fn pair(&self, user: &str) {
+        self.act("pairing", &[("action", "start"), ("confirmed", "yes")])
+            .await;
+        let page = self.page("settings").await;
+        let code = page.split_once("<p class=\"code\">").unwrap().1;
+        let code = code.split_once("</p>").unwrap().0;
+        assert_eq!(self.say(user, code).await, 200);
+    }
+
+    async fn link(&self) -> String {
+        let request = self.http.post(format!("{}/login-links", self.url));
+        let response = request.bearer_auth(&self.key).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        response.text().await.unwrap()
+    }
+
+    fn get(&self, path: &str) -> RequestBuilder {
+        self.http.get(format!("{}/{path}", self.url))
+    }
+
+    fn post(&self, path: &str, form: &[(&str, &str)]) -> RequestBuilder {
+        let body: Vec<_> = form
+            .iter()
+            .map(|(name, value)| {
+                let value: String = value.bytes().map(|b| format!("%{b:02x}")).collect();
+                format!("{name}={value}")
+            })
+            .collect();
+        self.http
+            .post(format!("{}/{path}", self.url))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(body.join("&"))
+    }
+
+    async fn page(&self, path: &str) -> String {
+        let response = self.get(path).header("cookie", &self.cookie).send().await;
+        let response = response.unwrap();
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        assert_eq!(status, 200, "{path}: {text}");
+        text
+    }
+
+    /// Sends a form as the page would, and returns the page it leads to.
+    async fn act(&self, path: &str, form: &[(&str, &str)]) -> String {
+        let request = self
+            .post(path, form)
+            .header("cookie", &self.cookie)
+            .header("origin", &self.origin);
+        let response: Response = request.send().await.unwrap();
+        if response.status() == 200 {
+            return response.text().await.unwrap();
+        }
+        assert_eq!(response.status(), 303, "{path}");
+        let next = response.headers()["location"].to_str().unwrap().to_string();
+        self.page(&next).await
+    }
+
+    async fn wait_for(&self, path: &str, text: &str) -> String {
+        let since = Instant::now();
+        loop {
+            let page = self.page(path).await;
+            if page.contains(text) {
+                return page;
+            }
+            let waited = since.elapsed();
+            assert!(waited < Duration::from_secs(20), "no {text:?} in {page}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn webhook(&self) -> String {
+        let since = Instant::now();
+        loop {
+            if let LineState::Running(address) = self.engine.overview().await.unwrap().line {
+                return format!("http://{address}");
+            }
+            assert!(since.elapsed() < Duration::from_secs(20));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Sends a message the way LINE does.
+    async fn say(&self, user: &str, text: &str) -> u16 {
+        let n = {
+            let mut events = self.events.lock().unwrap();
+            *events += 1;
+            *events
+        };
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+        let body = json!({ "destination": "bot-1", "events": [{
+            "type": "message", "mode": "active", "timestamp": now,
+            "webhookEventId": format!("event-{n}"), "replyToken": format!("reply-{n}"),
+            "deliveryContext": { "isRedelivery": false },
+            "source": { "type": "user", "userId": user },
+            "message": { "id": n.to_string(), "type": "text", "text": text },
+        }]})
+        .to_string();
+        let mut mac = Hmac::<Sha256>::new_from_slice(SECRET.as_bytes()).unwrap();
+        mac.update(body.as_bytes());
+        let signature = BASE64_STANDARD.encode(mac.finalize().into_bytes());
+        let request = self
+            .http
+            .post(format!("{}/line/webhook", self.webhook().await))
+            .header("x-line-signature", signature)
+            .body(body);
+        request.send().await.unwrap().status().as_u16()
+    }
+
+    async fn reply_with(&self, text: &str) {
+        let since = Instant::now();
+        loop {
+            let replies = self.line.lock().unwrap().replies.clone();
+            if replies.iter().any(|reply| reply.contains(text)) {
+                return;
+            }
+            let waited = since.elapsed();
+            assert!(waited < Duration::from_secs(20), "{text:?}: {replies:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+fn request(id: &str) -> ApprovalRequest {
+    ApprovalRequest {
+        id: ApprovalId::new(id),
+        tool: "Bash".into(),
+        input: Sensitive::new(r#"{"command":"echo PRIVATE-command"}"#.into()),
+    }
+}
+
+const PAGES: [&str; 9] = [
+    "",
+    "setup",
+    "status",
+    "history",
+    "run?id=1",
+    "settings",
+    "style.css",
+    "live.js",
+    "nothing",
+];
+const ACTIONS: [&str; 13] = [
+    "agent",
+    "working-dir",
+    "line",
+    "secrets-file",
+    "public",
+    "cloudflared",
+    "replace-webhook",
+    "pairing",
+    "unpair",
+    "push",
+    "decide",
+    "stop",
+    "erase-history",
+];
+
+#[tokio::test]
+async fn nothing_works_without_a_session() {
+    let f = Fixture::new(None, keychain()).await;
+    for page in PAGES {
+        for cookie in ["", "homepigeon_session=", "homepigeon_session=0"] {
+            let request = f.get(page).header("cookie", cookie);
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), 401, "{page}");
+            let text = response.text().await.unwrap();
+            assert!(text.contains("homepigeon open") && !text.contains("fake-agent"));
+        }
+    }
+    for action in ACTIONS {
+        let request = f.post(action, &[]).header("origin", &f.origin);
+        assert_eq!(request.send().await.unwrap().status(), 401, "{action}");
+    }
+    // Not even that there is a console.
+    let outside = f.http.get(format!("{}/", f.origin)).send().await.unwrap();
+    assert_eq!(outside.status(), 404);
+}
+
+#[tokio::test]
+async fn a_link_signs_in_once_and_only_our_command_gets_one() {
+    let f = Fixture::new(None, keychain()).await;
+    let link = f.link().await;
+    let open = async || f.http.get(&link).send().await.unwrap().status();
+    assert_eq!(open().await, 303);
+    assert_eq!(open().await, 401);
+    assert_eq!(f.get("login").send().await.unwrap().status(), 401);
+
+    let ask = || f.post("login-links", &[]);
+    for refused in [
+        ask(),
+        ask().bearer_auth("wrong"),
+        // A session is not enough, and a browser never gets one.
+        ask()
+            .header("cookie", &f.cookie)
+            .header("origin", &f.origin),
+        ask().bearer_auth(&f.key).header("origin", &f.origin),
+    ] {
+        assert_eq!(refused.send().await.unwrap().status(), 401);
+    }
+}
+
+#[tokio::test]
+async fn other_websites_can_neither_read_nor_change_anything() {
+    let f = Fixture::new(None, keychain()).await;
+    // DNS rebinding: the browser believes to talk to another site.
+    let port = f.origin.rsplit(':').next().unwrap().to_string();
+    for host in [
+        "evil.example".to_string(),
+        format!("evil.example:{port}"),
+        format!("localhost:{port}"),
+        "127.0.0.1".into(),
+    ] {
+        for path in ["status", "login?link=x"] {
+            let request = f.get(path).header("host", &host);
+            let response = request.header("cookie", &f.cookie).send().await.unwrap();
+            assert_eq!(response.status(), 403, "{host}");
+        }
+        let ask = f.post("login-links", &[]).bearer_auth(&f.key);
+        let response = ask.header("host", &host).send().await.unwrap();
+        assert_eq!(response.status(), 403);
+    }
+    // CSRF: a form elsewhere, sent with the owner's cookie.
+    for action in ACTIONS {
+        let form = [("confirmed", "yes"), ("push", "approvals")];
+        for origin in [
+            None,
+            Some("null".to_string()),
+            Some("https://evil.example".into()),
+            Some("http://127.0.0.1:1".into()),
+            Some(format!("{}.evil.example", f.origin)),
+        ] {
+            let mut request = f.post(action, &form).header("cookie", &f.cookie);
+            if let Some(origin) = &origin {
+                request = request.header("origin", origin);
+            }
+            let status = request.send().await.unwrap().status();
+            assert_eq!(status, 403, "{action} from {origin:?}");
+        }
+    }
+    let page = f.page("settings").await;
+    assert!(page.contains("value=\"off\" checked"));
+
+    let response = f.get("status").header("cookie", &f.cookie).send().await;
+    let headers = response.unwrap().headers().clone();
+    let policy = headers["content-security-policy"].to_str().unwrap();
+    assert!(policy.contains("default-src 'none'") && policy.contains("frame-ancestors 'none'"));
+    assert!(headers.get("access-control-allow-origin").is_none());
+    assert_eq!(headers["cache-control"], "no-store");
+}
+
+#[tokio::test]
+async fn the_setup_leads_from_nothing_to_an_answer() {
+    let f = Fixture::new(None, keychain()).await;
+    f.line.lock().unwrap().webhook = OTHER_WEBHOOK.into();
+    // The agent is found without any help.
+    f.wait_for("setup", "選擇工作目錄").await;
+
+    // Mistakes are explained and keep what was typed.
+    let page = f.act("working-dir", &[("path", "relative/<dir>")]).await;
+    assert!(page.contains("絕對路徑。") && page.contains("relative/&#60;dir&#62;"));
+    let work = f.dir.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    std::fs::write(work.join(".mcp.json"), "{}").unwrap();
+    let work = work.to_str().unwrap();
+    let page = f.act("working-dir", &[("path", work)]).await;
+    assert!(page.contains("會自動執行") && page.contains(".mcp.json"));
+    // Seeing the risk is not agreeing to it.
+    assert!(f.page("setup").await.contains("選擇工作目錄"));
+    let page = f
+        .act("working-dir", &[("path", work), ("confirmed", "yes")])
+        .await;
+    assert!(page.contains("連結 LINE 官方帳號"));
+
+    let line = |secret, token| [("channel_secret", secret), ("access_token", token)];
+    let page = f.act("line", &line("short", TOKEN)).await;
+    assert!(page.contains("應為 32 個英數字元"));
+    let page = f.act("line", &line(SECRET, "wrong")).await;
+    assert!(page.contains("LINE 不接受這個 channel access token"));
+    assert!(f.page("setup").await.contains("連結 LINE 官方帳號"));
+    let page = f.act("line", &line(SECRET, &format!(" {TOKEN}\n"))).await;
+    assert!(page.contains("取得公開網址"));
+    assert!(page.contains("&#60;b&#62;Pigeon") && !page.contains("<b>Pigeon"));
+
+    // Closing the browser changes nothing: another session goes on here.
+    let login = f.http.get(f.link().await).send().await.unwrap();
+    let cookie = login.headers()["set-cookie"].to_str().unwrap();
+    let again = f
+        .get("setup")
+        .header("cookie", cookie.split(';').next().unwrap());
+    let again = again.send().await.unwrap().text().await.unwrap();
+    assert!(again.contains("取得公開網址"));
+
+    f.act("public", &[("kind", "quick"), ("port", "0")]).await;
+    let page = f.wait_for("setup", OTHER_WEBHOOK).await;
+    assert!(page.contains("改用這台電腦"));
+    assert_eq!(f.line.lock().unwrap().webhook, OTHER_WEBHOOK);
+    f.act("replace-webhook", &[("current", OTHER_WEBHOOK)])
+        .await;
+    f.wait_for("setup", "配對你的 LINE 帳號").await;
+    let webhook = f.line.lock().unwrap().webhook.clone();
+    assert_eq!(webhook, "https://fake.example/line/webhook");
+    assert!(f.page("settings").await.contains(OTHER_WEBHOOK));
+
+    assert_eq!(f.say("me", "PRIVATE-too-early").await, 200);
+    f.pair("me").await;
+    f.wait_for("setup", "設定完成").await;
+    f.reply_with("配對完成").await;
+    assert_eq!(f.say("me", "PRIVATE-<script>alert(1)</script>").await, 200);
+    f.reply_with("PRIVATE-<script>").await;
+
+    let home = f.get("").header("cookie", &f.cookie).send().await.unwrap();
+    assert_eq!(home.headers()["location"], "status");
+    let page = f.wait_for("status", "完成").await;
+    assert!(page.contains("PRIVATE-&#60;script&#62;"));
+    let details = f.page("run?id=1").await;
+    assert!(details.contains("PRIVATE-&#60;script&#62;"));
+
+    // Secrets never come back, wherever one looks.
+    for path in PAGES
+        .into_iter()
+        .filter(|p| !p.is_empty() && *p != "nothing")
+    {
+        let page = f.page(path).await;
+        assert!(!page.is_empty());
+        assert!(!page.contains(SECRET) && !page.contains(TOKEN), "{path}");
+        assert!(!page.contains("alert(1)</script>"), "{path}");
+        assert!(!page.contains("PRIVATE-too-early"), "{path}");
+    }
+    assert!(f.page("settings").await.contains("••••••••"));
+    for file in std::fs::read_dir(f.dir.path()).unwrap() {
+        let path = file.unwrap().path();
+        if path.is_file() {
+            let bytes = std::fs::read(&path).unwrap();
+            for secret in [SECRET, TOKEN, "PRIVATE-too-early"] {
+                let found = bytes.windows(secret.len()).any(|w| w == secret.as_bytes());
+                assert!(!found, "{secret} in {}", path.display());
+            }
+        }
+    }
+    let log = String::from_utf8(LOG.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("run ended"), "{log}");
+    assert!(!log.contains("PRIVATE") && !log.contains(SECRET), "{log}");
+    assert!(!log.contains(&f.key) && !log.contains(&f.cookie));
+}
+
+#[tokio::test]
+async fn trouble_with_the_public_url_is_explained() {
+    let f = Fixture::with_tunnel(None, keychain(), Arc::new(DeadTunnel)).await;
+    f.wait_for("setup", "選擇工作目錄").await;
+    let work = f.dir.path().to_str().unwrap().to_string();
+    f.act("working-dir", &[("path", &work), ("confirmed", "yes")])
+        .await;
+    f.act(
+        "line",
+        &[("channel_secret", SECRET), ("access_token", TOKEN)],
+    )
+    .await;
+    let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = taken.local_addr().unwrap().port().to_string();
+    f.act("public", &[("kind", "quick"), ("port", &port)]).await;
+    f.wait_for("setup", &format!("無法使用連接埠 {port}")).await;
+
+    // Another port helps at once. The setup stays here and offers other ways.
+    f.act("public", &[("kind", "quick"), ("port", "0")]).await;
+    let page = f.wait_for("setup", "離線：it is dead").await;
+    assert!(page.contains("臨時網址目前連不上") && page.contains("自備網址"));
+    let page = f.page("status").await;
+    assert!(page.contains("離線：it is dead") && page.contains("會自動重試"));
+
+    let named = |url, token| {
+        [
+            ("kind", "named"),
+            ("url", url),
+            ("token", token),
+            ("port", "0"),
+        ]
+    };
+    for (url, token, problem) in [
+        ("http://x.example", "", "網址的格式"),
+        ("https://x.example", "", "請填入 tunnel token"),
+        (
+            "https://x.example",
+            "PRIVATE-x",
+            "不是 cloudflared 的 tunnel token",
+        ),
+    ] {
+        let page = f.act("public", &named(url, token)).await;
+        assert!(page.contains(problem) && !page.contains("PRIVATE-x"));
+    }
+    let token = BASE64_STANDARD.encode(r#"{"a":"1","t":"2","s":"3"}"#);
+    f.act("public", &named("https://x.example", &token)).await;
+    let page = f
+        .wait_for("setup", "hostname 指向 http://127.0.0.1:0")
+        .await;
+    assert!(page.contains("已儲存，留空則不變更") && !page.contains(&token));
+}
+
+#[tokio::test]
+async fn the_webhook_address_leads_nowhere_else() {
+    let f = Fixture::ready(None).await;
+    let webhook = f.webhook().await;
+    let prefix = f.url.strip_prefix(&f.origin).unwrap();
+    for path in PAGES {
+        for prefix in ["", prefix] {
+            let request = f.http.get(format!("{webhook}{prefix}/{path}"));
+            let response = request.header("cookie", &f.cookie).send().await;
+            assert_eq!(response.unwrap().status(), 404, "{prefix}/{path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_owner_decides_in_the_console() {
+    let f = Fixture::ready(Some(request("request-1"))).await;
+    f.say("me", "please").await;
+    let page = f.wait_for("status", "echo PRIVATE-command").await;
+    assert!(page.contains("停止這個工作"));
+    let decide = |decision| [("id", "request-1"), ("decision", decision)];
+    assert!(f.act("decide", &decide("allow")).await.contains("已允許。"));
+    f.wait_for("run?id=1", "please (ran)").await;
+    // It is delivered with the next free reply.
+    f.say("me", "/status").await;
+    f.reply_with("please (ran)").await;
+    // Too late to change it.
+    let page = f.act("decide", &decide("deny")).await;
+    assert!(page.contains("已經決定或失效"));
+    assert!(f.page("run?id=1").await.contains("已允許"));
+}
+
+#[tokio::test]
+async fn the_owner_stops_a_run_and_erases_the_history() {
+    let f = Fixture::ready(Some(request("request-1"))).await;
+    f.say("me", "PRIVATE-old").await;
+    f.wait_for("status", "停止這個工作").await;
+    f.wait_for("status", "允許這一次").await;
+    // A click on something that is gone stops nothing.
+    let page = f.act("stop", &[("run", "99")]).await;
+    assert!(page.contains("已經結束") && page.contains("允許這一次"));
+    f.act("stop", &[("run", "1")]).await;
+    let page = f.wait_for("run?id=1", "已停止。").await;
+    assert!(page.contains("已失效，沒有執行"));
+
+    let page = f.act("erase-history", &[]).await;
+    assert!(page.contains("請先勾選確認") && page.contains("PRIVATE-old"));
+    let page = f.act("erase-history", &[("confirmed", "yes")]).await;
+    assert!(page.contains("沒有紀錄") && page.contains("Claude Code 自己保存的對話不受影響"));
+}
+
+#[tokio::test]
+async fn unpairing_and_another_account_end_the_access() {
+    let f = Fixture::ready(None).await;
+    let page = f.act("unpair", &[]).await;
+    assert!(page.contains("請先勾選確認"));
+    f.act("unpair", &[("confirmed", "yes")]).await;
+    f.wait_for("setup", "配對你的 LINE 帳號").await;
+    f.pair("me").await;
+    f.wait_for("setup", "設定完成").await;
+
+    // The same account with new credentials keeps the pairing.
+    let line = [("channel_secret", SECRET), ("access_token", TOKEN)];
+    f.act("line", &line).await;
+    f.wait_for("setup", "設定完成").await;
+    f.line.lock().unwrap().bot = "bot-2";
+    f.act("line", &line).await;
+    f.wait_for("setup", "配對你的 LINE 帳號").await;
+}
+
+#[tokio::test]
+async fn without_a_keychain_nothing_is_saved_before_the_owner_agrees() {
+    let f = Fixture::new(None, Err(SecretError::Unavailable("none"))).await;
+    f.wait_for("setup", "選擇工作目錄").await;
+    let work = f.dir.path().to_str().unwrap().to_string();
+    f.act("working-dir", &[("path", &work), ("confirmed", "yes")])
+        .await;
+    let line = [("channel_secret", SECRET), ("access_token", TOKEN)];
+    let page = f.act("line", &line).await;
+    assert!(page.contains("連結 LINE 官方帳號"));
+    let file = f.dir.path().join("secrets.json");
+    assert!(!file.exists());
+    if cfg!(target_os = "linux") {
+        assert!(page.contains("沒有加密"));
+        let page = f.act("secrets-file", &[]).await;
+        assert!(page.contains("請先勾選確認"));
+        assert!(!file.exists());
+        f.act("secrets-file", &[("confirmed", "yes")]).await;
+        assert!(f.act("line", &line).await.contains("取得公開網址"));
+        assert!(file.exists());
+    } else {
+        assert!(page.contains("無法使用系統的金鑰儲存區") && !page.contains("沒有加密"));
+        let page = f.act("secrets-file", &[("confirmed", "yes")]).await;
+        assert!(page.contains("使用系統的金鑰儲存區"));
+    }
+}

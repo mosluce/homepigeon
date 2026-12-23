@@ -1,0 +1,20 @@
+{% macro nav(current) %}
+<a href="status"{% if current == "status" %} aria-current="page"{% endif %}>狀態</a>
+<a href="history"{% if current == "history" %} aria-current="page"{% endif %}>紀錄</a>
+<a href="settings"{% if current == "settings" %} aria-current="page"{% endif %}>設定</a>
+{% endmacro %}
+
+{% macro flash(f) %}
+{% if !f.text.is_empty() %}<p class="flash{% if f.error %} bad{% endif %}" role="status">{{ f.text }}</p>{% endif %}
+{% endmacro %}
+
+{% macro part(p) %}
+<li class="{{ p.level }}"><span class="level">{% if p.level == "ok" %}正常{% elif p.level == "bad" %}異常{% elif p.level == "busy" %}進行中{% else %}未啟用{% endif %}</span>
+<strong>{{ p.name }}</strong>　{{ p.text }}
+{% if !p.hint.is_empty() %}<br><span class="muted">{{ p.hint }}</span>{% endif %}</li>
+{% endmacro %}
+
+{% macro run(r) %}
+<li class="{{ r.level }}"><a class="prompt" href="run?id={{ r.id }}">{{ r.prompt }}</a>
+<span class="level">{{ r.state }}</span> <span class="muted">{{ r.when }}{% if !r.lasted.is_empty() %}，執行 {{ r.lasted }}{% endif %}</span></li>
+{% endmacro %}

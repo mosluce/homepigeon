@@ -59,8 +59,9 @@ Public 與 console 使用不同 port 和不同 router。tunnel 只指向前者�
 | `agent-claude` | CLI 偵測、執行、輸出解析、approval MCP server |
 | `process` | 尋找、啟動與終止其他程式 |
 | `tunnel` | cloudflared 取得與監控、自備 URL |
+| `engine` | 依設定組裝並執行以上各部分，設定變更時只重啟受影響的部分 |
 | `console` | 本機 web console |
-| `homepigeon` | CLI、daemon 組裝、自動啟動 |
+| `homepigeon` | CLI、自動啟動 |
 
 主要相依：`tokio`、`axum`、`reqwest`（rustls）、`rusqlite`（內建 SQLite）、`keyring`、`process-wrap`、`askama`。TLS 用 rustls，避免各平台的 OpenSSL 相依。Console 用伺服器端渲染並嵌入執行檔，不需前端建置流程。
 
@@ -161,7 +162,7 @@ Broker 執行檔兼作 stdio MCP server（隱藏子命令 `mcp-approval`），�
 
 Quick tunnel 不需帳號，最適合首次體驗，但 URL 每次啟動都會改變，因此每次都要同步到 LINE。長期使用者由 console 引導改用 named tunnel。
 
-- **以實際連得到為準**：`/healthz` 回傳每次啟動隨機產生的 ID，從公開網址讀到相同 ID 才算連線中。2026-12-23 實測 quick tunnel 時，cloudflared 回報已註冊，但網址的 DNS 記錄始終沒有建立，因此不能只相信它的 log
+- **以實際連得到為準**：`/healthz` 回傳每次啟動隨機產生的 ID，從公開網址讀到相同 ID 才算連線中。2026-12-23 實測 quick tunnel 時，cloudflared 回報已註冊，但網址的 DNS 記錄始終沒有建立（這台 Mac 與 GitHub 的 Linux、Windows runner 結果相同，原因未明），因此不能只相信它的 log。console 會在連不上時引導改用另外兩種來源
 - **不提早查詢 DNS**：網址還沒生效就查詢，會讓「不存在」的結果被快取。檢查 quick tunnel 時改用同一組伺服器的既有名稱 `api.trycloudflare.com` 取得位址；最終以 LINE 自己的測試確認
 - **重新啟動的條件**：只有連得到 Cloudflare、但網址沒有連回本機時才重新啟動 cloudflared。網路中斷時它會自行重連並保留網址
 - **重試間隔**：網路問題最長 30 秒，以便休眠後儘快恢復；Cloudflare 端的問題最長 5 分鐘
@@ -199,7 +200,17 @@ Webhook URL 的同步記住自己最近設定的兩個 URL，其他 URL 都視�
 - 無法建立連線時自動重試，因為 LINE 確定沒收到。Reply 送出後結果不明時不重試；push 帶有 `X-Line-Retry-Key`，可安全重試一次
 - 事件在 LINE 端已是 standby 模式時忽略，由其他服務回應
 
-### 11. 建置
+### 11. Console 的存取
+
+- `homepigeon open` 以資料目錄中的金鑰（`console.json`，權限 0600，每次啟動更換）向 console 取得一次性連結，60 秒內有效。Log 不記錄連結
+- 所有路徑都在每次啟動隨機產生的 prefix 之下，cookie 也只限該路徑。同一台電腦上不同 port 的服務會共用 cookie，若不如此，agent 啟動的開發伺服器也會收到 session
+- `Host` 必須完全等於監聽的位址；變更操作的 `Origin` 必須存在且相符。因此 `Referrer-Policy` 用 `same-origin`，因為 `no-referrer` 會讓表單送出 `Origin: null`
+- 閒置 12 小時後登出，頁面的自動更新不算使用
+- 畫面自動更新後，按鈕會停用 0.8 秒，避免點擊時內容剛好換成另一個權限請求
+- Webhook 預設使用固定的 port 47381，因為 named tunnel 與自備 URL 需要指向它
+- 改用另一個官方帳號時解除配對，因為 LINE 的 user ID 依 provider 而異
+
+### 12. 建置
 
 五個 target 都在 GitHub Actions 的原生 runner 建置與測試。Linux 使用 musl 靜態連結。不以交叉編譯作為 release 來源，因為 process tree、金鑰儲存與自動啟動都需要在真實平台測試。
 

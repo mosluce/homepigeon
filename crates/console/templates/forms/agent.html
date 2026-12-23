@@ -1,0 +1,8 @@
+<div id="agent-live" data-live><ul class="parts">{% call macros::part(f.agent()) %}{% endcall %}</ul></div>
+<form method="post" action="agent"><button class="plain">重新檢查</button></form>
+<p class="muted">homepigeon 使用你自己安裝並登入的 Claude Code。<a href="https://code.claude.com/docs/en/setup" target="_blank" rel="noreferrer">官方安裝說明</a></p>
+<details{% if f.flash.error %} open{% endif %}><summary>手動指定路徑</summary>
+<form method="post" action="agent">
+<label>claude 執行檔的絕對路徑<input type="text" name="program" required value="{% if f.flash.input.is_empty() %}{{ f.o.agent_program.as_deref().unwrap_or_default() }}{% else %}{{ f.flash.input }}{% endif %}"></label>
+<button>檢查並使用</button>
+</form></details>

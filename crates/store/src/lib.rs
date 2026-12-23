@@ -8,6 +8,7 @@ mod history;
 mod migrate;
 mod outbox;
 mod owner;
+mod records;
 mod runs;
 pub mod secrets;
 
@@ -24,6 +25,7 @@ pub use events::{Queueing, StoredEvent};
 pub use history::{Cleaned, Retention};
 pub use outbox::{Claimed, Delivery};
 pub use owner::{Gatekeeper, Owner, PAIRED_ACTION, PairingStatus, StartPairingError};
+pub use records::{ApprovalState, RunDetails, RunRecord, RunState};
 pub use runs::{RunEnd, SavedSession, StartedRun, Workload};
 
 const FILE_NAME: &str = "homepigeon.db";

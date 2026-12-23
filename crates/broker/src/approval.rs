@@ -94,12 +94,16 @@ pub fn message(request: &ApprovalRequest) -> Outbound {
     }
 }
 
-/// Lists what the tool would get, and tells whether that is all of it. Short
-/// values come first, so that a long text cannot push a path out of sight.
 fn describe(input: &str) -> (String, bool) {
+    shorten(&show_input(input), MAX_SHOWN)
+}
+
+/// Lists all of what the tool would get. Short values come first, so that a
+/// long text cannot push a path out of sight.
+pub fn show_input(input: &str) -> String {
     let fields = match serde_json::from_str(input) {
         Ok(Value::Object(fields)) => fields,
-        _ => return shorten(&visible(input), MAX_SHOWN),
+        _ => return visible(input),
     };
     let mut lines: Vec<_> = fields
         .iter()
@@ -112,7 +116,7 @@ fn describe(input: &str) -> (String, bool) {
         })
         .collect();
     lines.sort_by_key(|line| line.chars().count());
-    shorten(&lines.join("\n"), MAX_SHOWN)
+    lines.join("\n")
 }
 
 fn shorten(text: &str, limit: usize) -> (String, bool) {
@@ -124,7 +128,7 @@ fn shorten(text: &str, limit: usize) -> (String, bool) {
 
 /// Spells out characters that are invisible or reorder the text around them,
 /// which could make an action look like a different one.
-fn visible(text: &str) -> String {
+pub fn visible(text: &str) -> String {
     text.chars()
         .map(|c| match c {
             '\n' | '\t' => c.to_string(),
