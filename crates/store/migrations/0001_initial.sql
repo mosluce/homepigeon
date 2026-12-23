@@ -59,6 +59,14 @@ CREATE TABLE runs (
 CREATE UNIQUE INDEX runs_one_running ON runs (state) WHERE state = 'running';
 CREATE INDEX runs_queued ON runs (id) WHERE state = 'queued';
 
+-- Tool servers that a run had to do without.
+CREATE TABLE run_tool_servers (
+    run_id INTEGER NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
+    name   TEXT NOT NULL,
+    status TEXT NOT NULL,
+    PRIMARY KEY (run_id, name)
+) STRICT;
+
 -- Everything said to the owner waits here until the channel accepts it.
 CREATE TABLE outbox (
     id           INTEGER PRIMARY KEY,

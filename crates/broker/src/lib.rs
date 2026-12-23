@@ -1,0 +1,387 @@
+//! Turns the owner's messages into agent runs, one at a time.
+//!
+//! Every answer goes to the outbox, so none is lost if it cannot be delivered
+//! right away.
+
+mod text;
+
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
+};
+
+use async_trait::async_trait;
+use homepigeon_core::{
+    agent::{Agent, ApprovalRequest, Decision, RunHost, RunRequest, SessionId, ToolServer},
+    channel::InboundBody,
+};
+use homepigeon_store::{
+    Gatekeeper, Owner, Queueing, RunEnd, SavedSession, StartedRun, Store, StoreError, StoredEvent,
+};
+use tokio::sync::{Mutex, Notify, watch};
+use tokio_util::sync::CancellationToken;
+
+/// The setting that holds the directory the agent works in. There is no
+/// default, because the agent runs the hooks and tool servers configured there.
+pub const WORKING_DIR: &str = "working_dir";
+
+const RETRY: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub run: Duration,
+    pub queue: u32,
+    /// Messages older than this at startup are not run any more.
+    pub waiting: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            run: Duration::from_secs(30 * 60),
+            queue: 10,
+            waiting: Duration::from_secs(10 * 60),
+        }
+    }
+}
+
+pub struct Broker {
+    store: Arc<Store>,
+    gatekeeper: Gatekeeper,
+    agent: Arc<dyn Agent>,
+    limits: Limits,
+    /// Locked while a run is being started, so `/stop` cannot miss it.
+    current: Mutex<Option<Current>>,
+    queued: Notify,
+}
+
+struct Current {
+    since: Instant,
+    stop: CancellationToken,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum StopReason {
+    Asked,
+    TimedOut,
+    /// Whoever sent the message is no longer the owner.
+    Disowned,
+    Shutdown,
+}
+
+impl Broker {
+    pub fn new(
+        store: Arc<Store>,
+        gatekeeper: Gatekeeper,
+        agent: Arc<dyn Agent>,
+        limits: Limits,
+    ) -> Self {
+        Self {
+            store,
+            gatekeeper,
+            agent,
+            limits,
+            current: Mutex::default(),
+            queued: Notify::new(),
+        }
+    }
+
+    /// Works until `shutdown`, which also stops the running agent. Fails only
+    /// if the store does not work at the start.
+    pub async fn run(&self, shutdown: CancellationToken) -> Result<(), StoreError> {
+        let waiting = self.limits.waiting;
+        let (interrupted, expired) = self
+            .db(move |store| {
+                Ok((
+                    store.interrupt_running(text::INTERRUPTED)?,
+                    store.expire_waiting(SystemTime::now(), waiting, text::EXPIRED)?,
+                ))
+            })
+            .await?;
+        if interrupted + expired > 0 {
+            tracing::info!(interrupted, expired, "unfinished work was given up");
+        }
+        tokio::join!(self.handle_events(&shutdown), self.work(&shutdown));
+        Ok(())
+    }
+
+    async fn db<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || work(&store))
+            .await
+            .expect("the store does not panic")
+    }
+
+    async fn handle_events(&self, shutdown: &CancellationToken) {
+        while !shutdown.is_cancelled() {
+            let handled = match self.db(Store::next_event).await {
+                Ok(Some(event)) => self.handle(event).await,
+                Ok(None) => {
+                    tokio::select! {
+                        () = self.gatekeeper.event_stored() => {}
+                        () = shutdown.cancelled() => {}
+                    }
+                    continue;
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = handled {
+                tracing::error!(%error, "an event could not be handled yet");
+                pause(shutdown).await;
+            }
+        }
+    }
+
+    async fn handle(&self, event: StoredEvent) -> Result<(), StoreError> {
+        let id = event.id;
+        let answer = match event.body {
+            InboundBody::Text(text) => match text.expose().trim() {
+                "/stop" => {
+                    let current = self.current.lock().await;
+                    match &*current {
+                        // The run itself reports that it was stopped.
+                        Some(run) => {
+                            if self.db(move |store| store.finish_event(id)).await? {
+                                run.stop.cancel();
+                            }
+                            return Ok(());
+                        }
+                        None => text::NOTHING_TO_STOP.into(),
+                    }
+                }
+                "/status" => {
+                    let since = self.current.lock().await.as_ref().map(|run| run.since);
+                    let work = self.db(Store::workload).await?;
+                    text::status(since.map(|since| since.elapsed()), work)
+                }
+                // This includes `/new`, which must wait for earlier messages.
+                _ => {
+                    let limit = self.limits.queue;
+                    let queueing = self
+                        .db(move |store| store.queue_run(id, limit, text::QUEUED))
+                        .await?;
+                    match queueing {
+                        Queueing::Queued(_) => {
+                            self.queued.notify_one();
+                            return Ok(());
+                        }
+                        Queueing::AlreadyHandled => return Ok(()),
+                        Queueing::Full => text::QUEUE_FULL.into(),
+                    }
+                }
+            },
+            InboundBody::Action(_) => {
+                self.db(move |store| store.finish_event(id)).await?;
+                return Ok(());
+            }
+            InboundBody::Unsupported => text::TEXT_ONLY.into(),
+        };
+        self.db(move |store| store.answer_event(id, &answer)).await
+    }
+
+    async fn work(&self, shutdown: &CancellationToken) {
+        let mut owner = self.gatekeeper.owner();
+        while !shutdown.is_cancelled() {
+            // A change from here on is noticed during the run.
+            owner.mark_unchanged();
+            let mut current = self.current.lock().await;
+            match self.db(Store::start_next_run).await {
+                Ok(Some(run)) => {
+                    let stop = CancellationToken::new();
+                    *current = Some(Current {
+                        since: Instant::now(),
+                        stop: stop.clone(),
+                    });
+                    drop(current);
+                    let id = run.id;
+                    tracing::info!(run = id, "run started");
+                    let (end, message) = self.execute(run, &stop, &mut owner, shutdown).await;
+                    self.finish(id, end, message, shutdown).await;
+                }
+                Ok(None) => {
+                    drop(current);
+                    tokio::select! {
+                        () = self.queued.notified() => {}
+                        () = shutdown.cancelled() => {}
+                    }
+                }
+                Err(error) => {
+                    drop(current);
+                    tracing::error!(%error, "the next run could not be started yet");
+                    pause(shutdown).await;
+                }
+            }
+        }
+    }
+
+    /// Saves the result and only then lets `/stop` and `/status` know, so that
+    /// they never deny a run that the owner has not heard back from.
+    async fn finish(&self, run: i64, end: RunEnd, message: String, shutdown: &CancellationToken) {
+        let message = Arc::new(message);
+        loop {
+            let text = message.clone();
+            match self
+                .db(move |store| store.finish_run(run, end, &text))
+                .await
+            {
+                Ok(true) => tracing::info!(run, ?end, "run ended"),
+                Ok(false) => tracing::info!(run, "run ended after its owner left"),
+                Err(error) => {
+                    tracing::error!(%error, run, "the result could not be saved yet");
+                    pause(shutdown).await;
+                    if !shutdown.is_cancelled() {
+                        continue;
+                    }
+                    // The next start reports it as interrupted.
+                }
+            }
+            break;
+        }
+        *self.current.lock().await = None;
+    }
+
+    async fn execute(
+        &self,
+        run: StartedRun,
+        stop: &CancellationToken,
+        owner: &mut watch::Receiver<Option<Owner>>,
+        shutdown: &CancellationToken,
+    ) -> (RunEnd, String) {
+        if run.prompt.expose().trim() == "/new" {
+            let cleared = self
+                .db(move |store| store.clear_session(&run.channel, &run.chat))
+                .await;
+            return match cleared {
+                Ok(()) => (RunEnd::Succeeded, text::NEW_CONVERSATION.into()),
+                Err(error) => internal_error(&error),
+            };
+        }
+
+        let working_dir = match self.db(|store| store.setting(WORKING_DIR)).await {
+            Ok(Some(dir)) => PathBuf::from(dir),
+            Ok(None) => return (RunEnd::Failed, text::NO_WORKING_DIR.into()),
+            Err(error) => return internal_error(&error),
+        };
+        if !tokio::fs::metadata(&working_dir)
+            .await
+            .is_ok_and(|dir| dir.is_dir())
+        {
+            return (RunEnd::Failed, text::WORKING_DIR_GONE.into());
+        }
+        let had_session = run.session.is_some();
+        let resume = run
+            .session
+            .filter(|session| session.working_dir == working_dir)
+            .map(|session| session.id);
+        let moved = had_session && resume.is_none();
+
+        let host = Arc::new(Host {
+            store: self.store.clone(),
+            run: run.id,
+            working_dir: working_dir.clone(),
+        });
+        let request = RunRequest {
+            prompt: run.prompt,
+            working_dir,
+            resume,
+        };
+        let cancel = CancellationToken::new();
+        // In a task of its own, so that a crash ends only this run.
+        let mut task = tokio::spawn({
+            let (agent, cancel) = (self.agent.clone(), cancel.clone());
+            async move { agent.run(request, host, cancel).await }
+        });
+        let time_limit = tokio::time::sleep(self.limits.run);
+        tokio::pin!(time_limit);
+        let mut stopping = None;
+        let result = loop {
+            let reason = tokio::select! {
+                result = &mut task => break result,
+                () = stop.cancelled(), if stopping.is_none() => StopReason::Asked,
+                () = &mut time_limit, if stopping.is_none() => StopReason::TimedOut,
+                () = shutdown.cancelled(), if stopping.is_none() => StopReason::Shutdown,
+                _ = owner.changed(), if stopping.is_none() => {
+                    // It may have changed just before this run started.
+                    let id = run.id;
+                    match self.db(move |store| store.is_running(id)).await {
+                        Ok(true) => continue,
+                        Ok(false) | Err(_) => StopReason::Disowned,
+                    }
+                }
+            };
+            tracing::info!(run = run.id, ?reason, "stopping the run");
+            stopping = Some(reason);
+            cancel.cancel();
+        };
+
+        match (result, stopping) {
+            (Ok(Ok(outcome)), _) => {
+                let reply = outcome.reply.into_exposed();
+                let reply = if reply.trim().is_empty() {
+                    text::NO_REPLY.to_string()
+                } else {
+                    reply
+                };
+                let reply = if moved {
+                    format!("{}\n\n{reply}", text::WORKING_DIR_CHANGED)
+                } else {
+                    reply
+                };
+                (RunEnd::Succeeded, reply)
+            }
+            (_, Some(StopReason::TimedOut)) => (RunEnd::Failed, text::timed_out(self.limits.run)),
+            (_, Some(StopReason::Shutdown)) => (RunEnd::Interrupted, text::INTERRUPTED.into()),
+            (_, Some(StopReason::Asked | StopReason::Disowned)) => {
+                (RunEnd::Stopped, text::STOPPED.into())
+            }
+            (Ok(Err(error)), None) => {
+                tracing::warn!(%error, run = run.id, "the agent did not finish");
+                (RunEnd::Failed, text::agent_error(&error))
+            }
+            (Err(crash), None) => internal_error(&crash),
+        }
+    }
+}
+
+fn internal_error(error: &dyn std::error::Error) -> (RunEnd, String) {
+    tracing::error!(%error, "a run failed inside the broker");
+    (RunEnd::Failed, text::CRASHED.into())
+}
+
+async fn pause(shutdown: &CancellationToken) {
+    tokio::select! {
+        () = tokio::time::sleep(RETRY) => {}
+        () = shutdown.cancelled() => {}
+    }
+}
+
+struct Host {
+    store: Arc<Store>,
+    run: i64,
+    working_dir: PathBuf,
+}
+
+#[async_trait]
+impl RunHost for Host {
+    async fn session_started(&self, session: &SessionId, missing: &[ToolServer]) {
+        let (store, run, missing) = (self.store.clone(), self.run, missing.to_vec());
+        let session = SavedSession {
+            id: session.clone(),
+            working_dir: self.working_dir.clone(),
+        };
+        let saved =
+            tokio::task::spawn_blocking(move || store.set_run_session(run, &session, &missing));
+        if !matches!(saved.await, Ok(Ok(()))) {
+            tracing::error!(run, "the session could not be saved");
+        }
+    }
+
+    /// Asking the owner is not possible yet.
+    async fn decide(&self, _: ApprovalRequest) -> Decision {
+        Decision::Deny
+    }
+}

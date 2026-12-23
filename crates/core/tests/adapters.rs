@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use homepigeon_core::{
     agent::{
         Agent, AgentError, ApprovalId, ApprovalRequest, Decision, RunHost, RunRequest, SessionId,
+        ToolServer,
     },
     channel::{
         Channel, ChannelId, ChatId, ChatKind, EventId, EventSink, Inbound, InboundBody, NotStored,
@@ -28,7 +29,7 @@ struct Host {
 
 #[async_trait]
 impl RunHost for Host {
-    async fn session_started(&self, session: &SessionId) {
+    async fn session_started(&self, session: &SessionId, _missing: &[ToolServer]) {
         self.sessions.lock().unwrap().push(session.clone());
     }
 

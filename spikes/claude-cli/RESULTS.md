@@ -20,6 +20,8 @@
 
 另以臨時腳本確認：加上 `--mcp-config` 後，專案 `.mcp.json` 的 server 仍會載入。
 
+終止行為（同樣以臨時腳本確認）：Claude Code 把 Bash 指令放在獨立的 process group。對它的 group 送 SIGTERM，1.1 秒後以 143 結束，沒有殘留；送 SIGKILL 則立即結束，但留下 2 個子程序。未登入時，`claude auth status` 回報 `"loggedIn": false`，`claude -p` 回覆 `Not logged in · Please run /login`，兩者都是 exit 1。
+
 ## 注意
 
 - `--permission-mode manual` 在 init 事件中回報為 `default`

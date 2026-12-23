@@ -263,14 +263,21 @@ fn replacing_the_owner_needs_confirmation_and_a_successful_pairing() {
     assert_eq!(f.count("events WHERE event_id = 'e3'"), 0);
 }
 
+fn queue(f: &Fixture, event: i64) -> i64 {
+    match f.store.queue_run(event, 10, "wait").unwrap() {
+        crate::Queueing::Queued(run) => run,
+        other => panic!("{other:?}"),
+    }
+}
+
 /// Gives `old` one of everything.
 fn add_work(f: &Fixture) {
     f.say("queued", "old", "a");
     let queued = f.store.next_event().unwrap().unwrap();
-    f.store.queue_run(queued.id).unwrap().unwrap();
+    queue(f, queued.id);
     f.say("done", "old", "b");
     let done = f.store.next_event().unwrap().unwrap();
-    let run = f.store.queue_run(done.id).unwrap().unwrap();
+    let run = queue(f, done.id);
     f.say("unread", "old", "c");
     f.sql(&format!(
         "UPDATE runs SET state = 'running' WHERE id = {run};
@@ -288,8 +295,8 @@ fn assert_nothing_left_for_old(f: &Fixture) {
         f.count("events WHERE processed_at IS NULL AND sender_id = 'old'"),
         0
     );
-    assert_eq!(f.count("runs WHERE state = 'queued'"), 0);
-    assert_eq!(f.count("runs WHERE state = 'stopped'"), 1);
+    assert_eq!(f.count("runs WHERE state = 'stopped'"), 2);
+    assert_eq!(f.count("runs"), 2);
     assert_eq!(f.count("approvals WHERE state = 'void'"), 1);
     assert_eq!(f.count("outbox WHERE chat_id = 'old'"), 0);
     assert_eq!(f.count("sessions"), 0);

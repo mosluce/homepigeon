@@ -288,6 +288,7 @@ fn erasing_history_leaves_no_trace_on_disk() {
 
 mod inbox {
     use homepigeon_core::{
+        agent::{SessionId, ToolServer},
         channel::{
             ChannelId, ChatId, ChatKind, EventId, Inbound, InboundBody, ReplyHandle, SenderId,
         },
@@ -350,12 +351,18 @@ mod inbox {
 
         // Redelivered before it was handled.
         assert_eq!(record(&store, vec![fresh("a"), fresh("c")]), 1);
-        assert!(store.queue_run(first.id).unwrap().is_some());
+        assert!(matches!(
+            store.queue_run(first.id, 10, "").unwrap(),
+            Queueing::Queued(_)
+        ));
         drop(store);
 
         // Stopped after queueing: one queued run, not handled again.
         let store = reopen();
-        assert_eq!(store.queue_run(first.id).unwrap(), None);
+        assert_eq!(
+            store.queue_run(first.id, 10, "").unwrap(),
+            Queueing::AlreadyHandled
+        );
         assert_eq!(record(&store, vec![fresh("a")]), 0);
         assert_eq!(count(&store, "runs WHERE state = 'queued'"), 1);
         assert_eq!(next_id(&store).as_deref(), Some("b"));
@@ -386,7 +393,7 @@ mod inbox {
             ],
         );
         let queued = store.next_event().unwrap().unwrap();
-        store.queue_run(queued.id).unwrap().unwrap();
+        store.queue_run(queued.id, 10, "").unwrap();
 
         let expire = || {
             store
@@ -404,5 +411,97 @@ mod inbox {
             2
         );
         assert_eq!(next_id(&store).as_deref(), Some("recent"));
+    }
+
+    /// Queues a run for each event and returns the outcomes.
+    fn queue(store: &Store, ids: &[&str]) -> Vec<Queueing> {
+        let queue_one = |id: &&str| {
+            record(store, vec![event(id, Duration::ZERO)]);
+            let event = store.next_event().unwrap().unwrap();
+            let outcome = store.queue_run(event.id, 2, "wait").unwrap();
+            store.finish_event(event.id).unwrap();
+            outcome
+        };
+        ids.iter().map(queue_one).collect()
+    }
+
+    #[test]
+    fn the_queue_is_limited_and_says_so_when_other_work_goes_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        queue(&store, &["a"]);
+        assert_eq!(count(&store, "outbox"), 0);
+        assert!(store.start_next_run().unwrap().is_some());
+
+        // The running one does not take a place.
+        let outcomes = queue(&store, &["b", "c", "d"]);
+        assert!(matches!(
+            outcomes[..],
+            [Queueing::Queued(_), Queueing::Queued(_), Queueing::Full]
+        ));
+        assert_eq!(count(&store, "outbox WHERE body = 'wait'"), 2);
+        assert_eq!(store.workload().unwrap().queued, 2);
+        assert_eq!(count(&store, "runs"), 3);
+    }
+
+    #[test]
+    fn a_run_is_saved_only_while_it_is_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        queue(&store, &["a", "b"]);
+        let run = store.start_next_run().unwrap().unwrap();
+        assert_eq!(run.prompt.expose(), "text of a");
+        assert!(run.session.is_none());
+        let session = SavedSession {
+            id: SessionId::new("s"),
+            working_dir: "/work".into(),
+        };
+        let servers = [ToolServer {
+            name: "mail".into(),
+            status: "needs-auth".into(),
+        }];
+        store.set_run_session(run.id, &session, &servers).unwrap();
+        assert_eq!(count(&store, "run_tool_servers"), 1);
+        assert!(store.is_running(run.id).unwrap());
+        assert!(store.finish_run(run.id, RunEnd::Succeeded, "done").unwrap());
+        assert!(!store.is_running(run.id).unwrap());
+
+        // Too late.
+        assert!(!store.finish_run(run.id, RunEnd::Failed, "again").unwrap());
+        let other = SavedSession {
+            id: SessionId::new("late"),
+            ..session.clone()
+        };
+        store.set_run_session(run.id, &other, &[]).unwrap();
+
+        let next = store.start_next_run().unwrap().unwrap();
+        assert_eq!(next.session, Some(session));
+        assert_eq!(count(&store, "outbox WHERE body = 'again'"), 0);
+        store.clear_session(&next.channel, &next.chat).unwrap();
+        assert_eq!(count(&store, "sessions"), 0);
+    }
+
+    #[test]
+    fn a_run_cut_off_by_a_crash_is_reported_and_not_repeated() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        queue(&store, &["a"]);
+        let run = store.start_next_run().unwrap().unwrap().id;
+        sql(
+            &store,
+            &format!(
+                "INSERT INTO approvals (id, run_id, tool, created_at) VALUES ('x', {run}, 'Bash', 0)"
+            ),
+        );
+        assert_eq!(store.workload().unwrap().approvals, 1);
+        drop(store);
+
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.interrupt_running("cut off").unwrap(), 1);
+        assert_eq!(store.interrupt_running("cut off").unwrap(), 0);
+        assert!(store.start_next_run().unwrap().is_none());
+        assert_eq!(count(&store, "runs WHERE state = 'interrupted'"), 1);
+        assert_eq!(count(&store, "outbox WHERE body = 'cut off'"), 1);
+        assert_eq!(store.workload().unwrap().approvals, 0);
     }
 }

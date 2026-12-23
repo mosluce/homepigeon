@@ -70,16 +70,26 @@ pub enum AgentError {
     SessionNotFound,
     #[error("the run was stopped")]
     Cancelled,
-    #[error("the agent failed: {0}")]
-    Failed(String),
+    /// The reason is for the owner only, since it can quote the conversation.
+    #[error("the agent failed")]
+    Failed(Sensitive<String>),
+}
+
+/// A tool server or connector that is not usable in a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolServer {
+    pub name: String,
+    /// As reported by the agent, for example `needs-auth` or `pending`.
+    pub status: String,
 }
 
 /// What an agent needs from the broker during a run.
 #[async_trait]
 pub trait RunHost: Send + Sync {
     /// Called as soon as the agent confirms its session, so the conversation
-    /// survives a crash later in the run.
-    async fn session_started(&self, session: &SessionId);
+    /// survives a crash later in the run. `missing` lists the tool servers
+    /// that the agent has to do without.
+    async fn session_started(&self, session: &SessionId, missing: &[ToolServer]);
 
     /// Asks the owner. Any failure to get an answer must be a refusal.
     async fn decide(&self, request: ApprovalRequest) -> Decision;

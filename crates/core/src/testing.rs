@@ -140,7 +140,7 @@ impl Agent for FakeAgent {
         let session = request
             .resume
             .unwrap_or_else(|| SessionId::new("fake-session"));
-        host.session_started(&session).await;
+        host.session_started(&session, &[]).await;
         let mut reply = request.prompt.into_exposed();
         if let Some(approval) = self.approval.clone() {
             let decision = tokio::select! {

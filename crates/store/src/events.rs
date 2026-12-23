@@ -6,9 +6,9 @@ use homepigeon_core::{
     channel::{ChannelId, ChatId, EventId, Inbound, InboundBody, ReplyHandle, SenderId},
     sensitive::Sensitive,
 };
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use crate::{Result, Store, millis, unix_millis};
+use crate::{Result, Store, millis, runs::ADD_RUN_MESSAGE, unix_millis};
 
 #[derive(Debug)]
 pub struct StoredEvent {
@@ -23,9 +23,18 @@ pub struct StoredEvent {
     pub body: InboundBody,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Queueing {
+    /// Holds the id of the run.
+    Queued(i64),
+    /// Too many runs are waiting. The event is still to be handled.
+    Full,
+    AlreadyHandled,
+}
+
 impl Store {
     /// The oldest event that nothing has handled yet. It stays first in line
-    /// until [`Store::finish_event`] or [`Store::queue_run`] is called.
+    /// until it is finished, answered or queued.
     pub fn next_event(&self) -> Result<Option<StoredEvent>> {
         Ok(self
             .connection()
@@ -57,28 +66,47 @@ impl Store {
             .optional()?)
     }
 
-    /// Marks an event that needs no agent run as handled.
-    pub fn finish_event(&self, id: i64) -> Result<()> {
-        self.connection().execute(
-            "UPDATE events SET processed_at = ?2 WHERE id = ?1 AND processed_at IS NULL",
-            params![id, unix_millis(SystemTime::now())],
-        )?;
+    /// Marks an event that needs no agent run as handled. Returns whether it
+    /// still was to be handled.
+    pub fn finish_event(&self, id: i64) -> Result<bool> {
+        Ok(mark_handled(&self.connection(), id)?)
+    }
+
+    /// Marks an event as handled and leaves an answer in the outbox.
+    pub fn answer_event(&self, id: i64, answer: &str) -> Result<()> {
+        let mut connection = self.connection();
+        let transaction = connection.transaction()?;
+        if mark_handled(&transaction, id)? {
+            transaction.execute(
+                "INSERT INTO outbox (channel_id, chat_id, body, created_at)
+                 SELECT channel_id, chat_id, ?2, ?3 FROM events WHERE id = ?1",
+                params![id, answer, unix_millis(SystemTime::now())],
+            )?;
+        }
+        transaction.commit()?;
         Ok(())
     }
 
     /// Marks an event as handled and queues its run in one step, so a crash
-    /// can neither lose the run nor queue it twice. Returns the run's id, or
-    /// `None` if the event was already handled.
-    pub fn queue_run(&self, event: i64) -> Result<Option<i64>> {
+    /// can neither lose the run nor queue it twice. If other work goes first,
+    /// `notice` is left in the outbox.
+    pub fn queue_run(&self, event: i64, limit: u32, notice: &str) -> Result<Queueing> {
         let now = unix_millis(SystemTime::now());
         let mut connection = self.connection();
         let transaction = connection.transaction()?;
-        let marked = transaction.execute(
-            "UPDATE events SET processed_at = ?2 WHERE id = ?1 AND processed_at IS NULL",
-            params![event, now],
+        let (queued, running): (u32, u32) = transaction.query_row(
+            "SELECT count(*) FILTER (WHERE state = 'queued'),
+                    count(*) FILTER (WHERE state = 'running')
+             FROM runs WHERE state IN ('queued', 'running')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        if marked == 0 {
-            return Ok(None);
+        if !mark_handled(&transaction, event)? {
+            return Ok(Queueing::AlreadyHandled);
+        }
+        if queued >= limit {
+            // Not committed, so the event can still be answered.
+            return Ok(Queueing::Full);
         }
         transaction.execute(
             "INSERT INTO runs (event_id, channel_id, chat_id, state, created_at)
@@ -86,8 +114,11 @@ impl Store {
             params![event, now],
         )?;
         let run = transaction.last_insert_rowid();
+        if queued + running > 0 {
+            transaction.execute(ADD_RUN_MESSAGE, params![run, notice, now])?;
+        }
         transaction.commit()?;
-        Ok(Some(run))
+        Ok(Queueing::Queued(run))
     }
 
     /// Call once at startup, before handling events. Gives up on messages that
@@ -129,6 +160,14 @@ impl Store {
         transaction.commit()?;
         Ok(expired)
     }
+}
+
+fn mark_handled(connection: &Connection, event: i64) -> rusqlite::Result<bool> {
+    let marked = connection.execute(
+        "UPDATE events SET processed_at = ?2 WHERE id = ?1 AND processed_at IS NULL",
+        params![event, unix_millis(SystemTime::now())],
+    )?;
+    Ok(marked > 0)
 }
 
 /// Stores an event unless it was seen before, whatever became of it. Returns

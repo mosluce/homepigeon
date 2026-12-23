@@ -1,0 +1,417 @@
+use std::{
+    collections::VecDeque,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime},
+};
+
+use async_trait::async_trait;
+use homepigeon_broker::{Broker, Limits, WORKING_DIR};
+use homepigeon_core::{
+    agent::{Agent, AgentError, AgentInfo, RunHost, RunOutcome, RunRequest, SessionId},
+    channel::{
+        ChannelId, ChatId, ChatKind, EventId, EventSink, Inbound, InboundBody, ReplyHandle,
+        SenderId,
+    },
+    sensitive::Sensitive,
+};
+use homepigeon_store::{Gatekeeper, Store};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+/// Echoes, unless the prompt asks for something else.
+#[derive(Default)]
+struct ScriptedAgent {
+    /// Prompt, resumed session and directory of every run.
+    seen: Mutex<Vec<(String, Option<String>, String)>>,
+    ended: Mutex<VecDeque<String>>,
+}
+
+#[async_trait]
+impl Agent for ScriptedAgent {
+    async fn probe(&self) -> Result<AgentInfo, AgentError> {
+        unreachable!()
+    }
+
+    async fn run(
+        &self,
+        request: RunRequest,
+        host: Arc<dyn RunHost>,
+        cancel: CancellationToken,
+    ) -> Result<RunOutcome, AgentError> {
+        let prompt = request.prompt.into_exposed();
+        let number = {
+            let mut seen = self.seen.lock().unwrap();
+            let resume = request.resume.as_ref().map(|s| s.as_str().to_string());
+            let dir = request.working_dir.to_string_lossy().into_owned();
+            seen.push((prompt.clone(), resume, dir));
+            seen.len()
+        };
+        if prompt == "lost" {
+            return Err(AgentError::SessionNotFound);
+        }
+        let session = request
+            .resume
+            .unwrap_or_else(|| SessionId::new(format!("session-{number}")));
+        host.session_started(&session, &[]).await;
+        match prompt.as_str() {
+            "hang" => {
+                cancel.cancelled().await;
+                self.ended.lock().unwrap().push_back(prompt);
+                return Err(AgentError::Cancelled);
+            }
+            // Finishes in spite of being cancelled.
+            "stubborn" => cancel.cancelled().await,
+            "panic" => panic!("on purpose"),
+            "limit" => {
+                let reason = "usage limit reached".to_string();
+                return Err(AgentError::Failed(Sensitive::new(reason)));
+            }
+            _ => {}
+        }
+        Ok(RunOutcome {
+            session,
+            reply: Sensitive::new(format!("echo {prompt}")),
+        })
+    }
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    work: tempfile::TempDir,
+    store: Arc<Store>,
+    gatekeeper: Gatekeeper,
+    agent: Arc<ScriptedAgent>,
+    limits: Limits,
+    running: Option<(CancellationToken, JoinHandle<()>)>,
+    events: Mutex<u32>,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        Self::with(Limits::default()).await
+    }
+
+    async fn with(limits: Limits) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let work = tempfile::tempdir().unwrap();
+        let mut f = Self {
+            gatekeeper: Gatekeeper::new(store.clone(), "paired").unwrap(),
+            dir,
+            store,
+            agent: Arc::default(),
+            limits,
+            running: None,
+            events: Mutex::default(),
+            work,
+        };
+        f.work_in(f.work.path());
+        f.start();
+        f.pair("me").await;
+        f
+    }
+
+    fn work_in(&self, dir: &Path) {
+        let dir = dir.to_str().unwrap();
+        self.store.set_setting(WORKING_DIR, dir).unwrap();
+    }
+
+    fn start(&mut self) {
+        let shutdown = CancellationToken::new();
+        let broker = Broker::new(
+            self.store.clone(),
+            self.gatekeeper.clone(),
+            self.agent.clone(),
+            self.limits,
+        );
+        let token = shutdown.clone();
+        let task = tokio::spawn(async move { broker.run(token).await.unwrap() });
+        self.running = Some((shutdown, task));
+    }
+
+    async fn shut_down(&mut self) {
+        let (shutdown, task) = self.running.take().unwrap();
+        shutdown.cancel();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("the broker did not stop")
+            .unwrap();
+    }
+
+    async fn pair(&self, user: &str) {
+        let code = self.gatekeeper.start_pairing(true).unwrap();
+        self.say_as(user, code.expose()).await;
+        self.expect(&["paired"]).await;
+    }
+
+    async fn say(&self, text: &str) {
+        self.say_as("me", text).await;
+    }
+
+    async fn say_as(&self, user: &str, text: &str) {
+        self.send(user, InboundBody::Text(Sensitive::new(text.into())))
+            .await;
+    }
+
+    async fn send(&self, user: &str, body: InboundBody) {
+        let number = {
+            let mut events = self.events.lock().unwrap();
+            *events += 1;
+            *events
+        };
+        let event = Inbound {
+            event_id: EventId::new(number.to_string()),
+            channel: ChannelId::new("line"),
+            sender: SenderId::new(user),
+            chat: ChatId::new(user),
+            chat_kind: ChatKind::Direct,
+            occurred_at: SystemTime::now(),
+            reply: Some(ReplyHandle::new("token")),
+            body,
+        };
+        self.gatekeeper.accept(vec![event]).await.unwrap();
+    }
+
+    fn sql(&self) -> rusqlite::Connection {
+        let connection = rusqlite::Connection::open(self.dir.path().join("homepigeon.db")).unwrap();
+        connection.busy_timeout(Duration::from_secs(5)).unwrap();
+        connection
+    }
+
+    fn outbox(&self) -> Vec<String> {
+        let connection = self.sql();
+        let mut query = connection
+            .prepare("SELECT body FROM outbox ORDER BY id")
+            .unwrap();
+        let rows = query.query_map([], |row| row.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    /// Waits for exactly these answers, each given by how it starts, and
+    /// takes them away.
+    async fn expect(&self, starts: &[&str]) -> Vec<String> {
+        let since = Instant::now();
+        loop {
+            let found = self.outbox();
+            if found.len() >= starts.len() {
+                let same = found.iter().zip(starts).all(|(f, s)| f.starts_with(s));
+                assert!(found.len() == starts.len() && same, "{found:?}");
+                self.sql().execute("DELETE FROM outbox", []).unwrap();
+                return found;
+            }
+            assert!(since.elapsed() < Duration::from_secs(5), "only {found:?}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Waits until this many runs were given to the agent.
+    async fn runs(&self, number: usize) {
+        let since = Instant::now();
+        while self.agent.seen.lock().unwrap().len() < number {
+            assert!(since.elapsed() < Duration::from_secs(5), "too few runs");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    fn sessions_seen(&self) -> Vec<Option<String>> {
+        let seen = self.agent.seen.lock().unwrap();
+        seen.iter().map(|run| run.1.clone()).collect()
+    }
+
+    fn states(&self) -> Vec<String> {
+        let connection = self.sql();
+        let mut query = connection
+            .prepare("SELECT state FROM runs ORDER BY id")
+            .unwrap();
+        let rows = query.query_map([], |row| row.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+}
+
+#[tokio::test]
+async fn a_chat_continues_one_conversation_until_new() {
+    let mut f = Fixture::new().await;
+    f.say("a").await;
+    f.expect(&["echo a"]).await;
+    f.say("b").await;
+    f.expect(&["echo b"]).await;
+    f.shut_down().await;
+    f.start();
+    f.say("c").await;
+    f.expect(&["echo c"]).await;
+    f.say(" /new ").await;
+    f.expect(&["已開始新的對話"]).await;
+    f.say("d").await;
+    f.expect(&["echo d"]).await;
+    let first = Some("session-1".to_string());
+    assert_eq!(f.sessions_seen(), [None, first.clone(), first, None]);
+}
+
+#[tokio::test]
+async fn new_waits_for_earlier_messages() {
+    let f = Fixture::new().await;
+    f.say("hang").await;
+    f.runs(1).await;
+    f.say("a").await;
+    f.say("/new").await;
+    f.say("b").await;
+    f.expect(&["已排隊", "已排隊", "已排隊"]).await;
+    f.say("/stop").await;
+    f.expect(&["已停止", "echo a", "已開始", "echo b"]).await;
+    let first = Some("session-1".to_string());
+    assert_eq!(f.sessions_seen(), [None, first, None]);
+}
+
+#[tokio::test]
+async fn stop_and_status_do_not_wait() {
+    let f = Fixture::new().await;
+    f.say("/stop").await;
+    f.expect(&["目前沒有執行中"]).await;
+    f.say("/status").await;
+    f.expect(&["目前沒有執行中的工作\n排隊中：0 則\n等待核准：否"])
+        .await;
+    f.say("hang").await;
+    f.runs(1).await;
+    f.say("next").await;
+    f.say("/status").await;
+    let answers = f.expect(&["已排隊", "執行中，已經過 0 秒"]).await;
+    assert!(answers[1].contains("排隊中：1 則"));
+    f.say("/stop").await;
+    f.expect(&["已停止", "echo next"]).await;
+    assert_eq!(f.states(), ["stopped", "succeeded"]);
+}
+
+#[tokio::test]
+async fn a_full_queue_refuses_messages() {
+    let f = Fixture::with(Limits {
+        queue: 1,
+        ..Limits::default()
+    })
+    .await;
+    f.say("hang").await;
+    f.runs(1).await;
+    f.say("fits").await;
+    f.say("too many").await;
+    f.expect(&["已排隊", "排隊的訊息太多"]).await;
+    f.say("/stop").await;
+    f.expect(&["已停止", "echo fits"]).await;
+}
+
+#[tokio::test]
+async fn the_agent_never_runs_without_a_usable_directory() {
+    let f = Fixture::new().await;
+    f.sql().execute("DELETE FROM settings", []).unwrap();
+    f.say("a").await;
+    f.expect(&["尚未選擇工作目錄"]).await;
+    f.work_in(&f.work.path().join("gone"));
+    f.say("b").await;
+    f.expect(&["找不到選定的工作目錄"]).await;
+    assert_eq!(f.sessions_seen().len(), 0);
+}
+
+#[tokio::test]
+async fn another_directory_means_a_new_conversation() {
+    let f = Fixture::new().await;
+    f.say("a").await;
+    f.expect(&["echo a"]).await;
+    let other = tempfile::tempdir().unwrap();
+    f.work_in(other.path());
+    f.say("b").await;
+    let answers = f.expect(&["（工作目錄已變更"]).await;
+    assert!(answers[0].ends_with("echo b"));
+    f.say("c").await;
+    f.expect(&["echo c"]).await;
+    assert_eq!(f.sessions_seen(), [None, None, Some("session-2".into())]);
+}
+
+#[tokio::test]
+async fn a_failed_run_is_explained_and_the_next_one_works() {
+    let f = Fixture::new().await;
+    f.say("lost").await;
+    f.expect(&["先前的對話已不存在"]).await;
+    f.say("limit").await;
+    f.expect(&["執行失敗：usage limit reached"]).await;
+    f.say("panic").await;
+    f.expect(&["執行時發生內部錯誤"]).await;
+    f.send("me", InboundBody::Unsupported).await;
+    f.expect(&["目前只支援文字"]).await;
+    f.say("ok").await;
+    f.expect(&["echo ok"]).await;
+    assert_eq!(f.states(), ["failed", "failed", "failed", "succeeded"]);
+}
+
+#[tokio::test]
+async fn a_run_has_a_time_limit() {
+    let f = Fixture::with(Limits {
+        run: Duration::from_millis(100),
+        ..Limits::default()
+    })
+    .await;
+    f.say("hang").await;
+    f.expect(&["執行超過"]).await;
+    assert_eq!(f.states(), ["failed"]);
+}
+
+#[tokio::test]
+async fn shutting_down_stops_the_agent_and_keeps_the_queue() {
+    let mut f = Fixture::new().await;
+    f.say("hang").await;
+    f.runs(1).await;
+    f.say("later").await;
+    f.expect(&["已排隊"]).await;
+    f.shut_down().await;
+    assert_eq!(f.agent.ended.lock().unwrap().len(), 1);
+    f.expect(&["執行中的工作因 homepigeon 結束而中斷"]).await;
+    assert_eq!(f.states(), ["interrupted", "queued"]);
+    f.start();
+    f.expect(&["echo later"]).await;
+}
+
+#[tokio::test]
+async fn a_crash_of_the_broker_is_reported_after_the_restart() {
+    let mut f = Fixture::new().await;
+    f.say("hang").await;
+    f.runs(1).await;
+    // Dropped without a chance to save anything.
+    let (_, task) = f.running.take().unwrap();
+    task.abort();
+    let _ = task.await;
+    assert_eq!(f.states(), ["running"]);
+    f.start();
+    f.expect(&["執行中的工作因 homepigeon 結束而中斷"]).await;
+    f.say("next").await;
+    f.expect(&["echo next"]).await;
+    assert_eq!(f.sessions_seen().len(), 2);
+}
+
+#[tokio::test]
+async fn a_former_owners_run_is_stopped_and_its_result_dropped() {
+    for prompt in ["hang", "stubborn"] {
+        let f = Fixture::new().await;
+        f.say(prompt).await;
+        f.runs(1).await;
+        f.say("queued").await;
+        f.expect(&["已排隊"]).await;
+        f.pair("you").await;
+        // The new owner starts from nothing, in a conversation of their own.
+        f.say_as("you", "hi").await;
+        f.expect(&["echo hi"]).await;
+        assert_eq!(f.sessions_seen(), [None, None]);
+        assert_eq!(f.states(), ["stopped", "stopped", "succeeded"]);
+    }
+}
+
+#[tokio::test]
+async fn unpairing_stops_the_run() {
+    let f = Fixture::new().await;
+    f.say("hang").await;
+    f.runs(1).await;
+    f.gatekeeper.unpair().unwrap();
+    let since = Instant::now();
+    while f.agent.ended.lock().unwrap().is_empty() {
+        assert!(since.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(f.outbox().len(), 0);
+}

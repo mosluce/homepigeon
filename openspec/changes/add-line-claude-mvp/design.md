@@ -54,6 +54,7 @@ Public 與 console 使用不同 port 和不同 router。tunnel 只指向前者�
 |---|---|
 | `core` | 領域型別、`Channel` / `Agent` / `Tunnel` traits、狀態機 |
 | `store` | SQLite、migrations、祕密儲存 |
+| `broker` | 處理事件、排隊與執行 agent、`/new`、`/stop`、`/status`、時限與中斷 |
 | `channel-line` | 驗簽、LINE API、格式轉換 |
 | `agent-claude` | CLI 偵測、執行、輸出解析、approval MCP server |
 | `tunnel` | cloudflared 取得與監控、自備 URL |
@@ -80,9 +81,20 @@ claude -p --output-format stream-json --verbose
 - `--mcp-config` 為附加設定，不使用 `--strict-mcp-config`，以保留使用者的 MCP
 - 設定 `MCP_CONNECTION_NONBLOCKING=0` 與 `MCP_CONNECT_TIMEOUT_MS=15000`。Connectors 預設在背景載入，實測 6 次只有 2 次在第一回合可用；設定後 6 次皆可用，啟動約增加 1.4 秒（見 [實測紀錄](../../../spikes/claude-cli/RESULTS.md)）
 - 不使用 `--bare`，否則使用者的 MCP 與訂閱登入都會失效
-- 以 process group（Unix）與 Job Object（Windows）終止整個 process tree
+- 終止整個 process tree 的方式依平台不同：
+  - Windows 用 Job Object，broker 異常中止時也會一併結束
+  - Unix 先送 SIGTERM，因為實測 Claude Code 會把每個 shell 指令放進獨立的 process group，對 group 送 SIGKILL 會留下它們；收到 SIGTERM 時它會自行清理。5 秒後仍未結束，就沿著 parent PID 找出所有子孫逐一終止
+  - Unix 上 broker 被強制終止時，沒有機會停止 agent；重新啟動後該工作仍會標記為中斷
+- 收到結果後最多再等 10 秒讓 CLI 結束，避免卡住的 hook 擋住後面的訊息
+- 最低版本暫定為 2.1.357，即目前唯一實測過的版本；待 1.2 測試較舊版本後放寬
 - 只移除從父程序繼承的 session 變數（例如 `CLAUDECODE`、`CLAUDE_CODE_SESSION_ID`、`CLAUDE_CODE_ENTRYPOINT`）；不可移除整個 `CLAUDE_CODE_*`，其中包含使用者的 provider 與登入設定
 - 收到 init 事件後才保存 session ID，避免延續不存在的 session
+
+工作的執行規則：
+
+- `/new` 與一般訊息一起排隊，因此不會影響比它早送出的訊息
+- 工作目錄變更後無法延續原本的 session（Claude Code 依目錄保存），因此開始新對話，並在回覆中說明
+- 結果只在該次執行仍為 `running` 時寫入，且與狀態變更在同一個 transaction；擁有者變更時會先改變狀態，因此前任擁有者的結果不會被保存
 
 替代方案：
 

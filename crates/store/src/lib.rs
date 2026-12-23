@@ -6,6 +6,7 @@ mod events;
 mod history;
 mod migrate;
 mod owner;
+mod runs;
 pub mod secrets;
 
 use std::{
@@ -16,9 +17,10 @@ use std::{
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-pub use events::StoredEvent;
+pub use events::{Queueing, StoredEvent};
 pub use history::{Cleaned, Retention};
 pub use owner::{Gatekeeper, Owner, PAIRED_ACTION, PairingStatus, StartPairingError};
+pub use runs::{RunEnd, SavedSession, StartedRun, Workload};
 
 const FILE_NAME: &str = "homepigeon.db";
 

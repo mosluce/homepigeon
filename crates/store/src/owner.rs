@@ -11,7 +11,7 @@ use homepigeon_core::{
     sensitive::Sensitive,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use crate::{Result, Store, StoreError, events, unix_millis};
 
@@ -91,6 +91,7 @@ struct Inner {
     pairing: Mutex<Option<Pairing>>,
     owner: watch::Sender<Option<Owner>>,
     paired_notice: String,
+    stored: Notify,
 }
 
 impl Gatekeeper {
@@ -102,6 +103,7 @@ impl Gatekeeper {
             pairing: Mutex::new(None),
             owner: watch::Sender::new(owner),
             paired_notice: paired_notice.to_string(),
+            stored: Notify::new(),
         })))
     }
 
@@ -109,6 +111,11 @@ impl Gatekeeper {
     /// it when this changes, because the run belongs to the previous owner.
     pub fn owner(&self) -> watch::Receiver<Option<Owner>> {
         self.0.owner.subscribe()
+    }
+
+    /// Waits until events were stored since the last call. For one caller.
+    pub async fn event_stored(&self) {
+        self.0.stored.notified().await;
     }
 
     pub fn pairing_status(&self) -> PairingStatus {
@@ -235,6 +242,7 @@ impl Gatekeeper {
             tracing::info!("a new owner was paired");
             self.0.owner.send_replace(owner);
         }
+        self.0.stored.notify_one();
         tracing::debug!(stored, dropped, "events received");
         Ok(())
     }
@@ -330,12 +338,13 @@ fn write_owner(
 /// Takes away what must not outlast the current owner's access: waiting
 /// messages, uncollected replies, open approvals and conversations. All of it
 /// is theirs, because there is only ever one owner.
-/// A running agent is stopped by whoever watches [`Gatekeeper::owner`].
+/// Marking the running one as stopped keeps its result from being saved; the
+/// agent itself is stopped by whoever watches [`Gatekeeper::owner`].
 fn retire_owner(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
     let now = unix_millis(SystemTime::now());
     for statement in [
         "UPDATE events SET processed_at = ?1 WHERE processed_at IS NULL",
-        "UPDATE runs SET state = 'stopped', finished_at = ?1 WHERE state = 'queued'",
+        "UPDATE runs SET state = 'stopped', finished_at = ?1 WHERE state IN ('queued', 'running')",
         "UPDATE approvals SET state = 'void', decided_at = ?1 WHERE state = 'pending'",
     ] {
         transaction.execute(statement, [now])?;
