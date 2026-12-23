@@ -75,6 +75,27 @@ fn the_lock_is_released_when_the_broker_is_killed() {
 }
 
 #[test]
+fn a_damaged_database_stops_the_broker_with_a_reason() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("data");
+    drop(start(&dir));
+    let database = dir.join("homepigeon.db");
+    for leftover in ["homepigeon.db-wal", "homepigeon.db-shm"] {
+        let _ = fs::remove_file(dir.join(leftover));
+    }
+    fs::write(&database, "this is not a database, but it is long enough").unwrap();
+
+    let output = homepigeon(&dir).arg("run").output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("not a database"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(fs::read(&database).unwrap().starts_with(b"this is"));
+}
+
+#[test]
 fn unfinished_commands_fail_instead_of_pretending_to_work() {
     let root = tempfile::tempdir().unwrap();
     for args in [&["open"][..], &["service", "install"]] {

@@ -60,7 +60,9 @@ Public 與 console 使用不同 port 和不同 router。tunnel 只指向前者�
 | `console` | 本機 web console |
 | `homepigeon` | CLI、daemon 組裝、自動啟動 |
 
-主要相依：`tokio`、`axum`、`reqwest`（rustls）、`sqlx`（SQLite，靜態連結）、`keyring`、`process-wrap`、`askama`。TLS 用 rustls，避免各平台的 OpenSSL 相依。Console 用伺服器端渲染並嵌入執行檔，不需前端建置流程。
+主要相依：`tokio`、`axum`、`reqwest`（rustls）、`rusqlite`（內建 SQLite）、`keyring`、`process-wrap`、`askama`。TLS 用 rustls，避免各平台的 OpenSSL 相依。Console 用伺服器端渲染並嵌入執行檔，不需前端建置流程。
+
+資料庫用 `rusqlite` 而非 `sqlx`：單一使用者、單一連線不需要連線池，且其內建的 SQLite 已修補 CVE-2026-119375。所有操作都是 blocking，由 async 程式以 `spawn_blocking` 呼叫。
 
 替代方案 Tauri 有原生視窗，但會增加各平台 WebView 相依，也不適用無桌面的 Linux。日後可包在現有 console 外層。
 
@@ -135,7 +137,16 @@ cloudflared 版本與各平台 SHA-256 編譯進執行檔，隨 broker 發佈更
 
 這些環境不會載入 shell profile，因此安裝時保存 `claude` 的絕對路徑與必要的 `PATH`。不保存其他環境變數，因其中可能有 API key；依賴環境變數的使用者會看到說明。
 
-### 9. 建置
+### 9. 儲存與保留
+
+- `synchronous=FULL`：回應 LINE 200 之後，斷電也不會遺失事件
+- 升級前以 `VACUUM INTO` 備份，保留最近 3 份；升級在單一 transaction 內完成，失敗即還原
+- 以唯讀連線檢查格式版本，因此拒絕較新的資料時不會更動它
+- 未領取的結果保留 7 天，其餘紀錄與備份保留 30 天；執行中與排隊中的工作不清理
+- 刪除紀錄時覆寫已刪除的內容、清空 WAL 並刪除所有升級備份，只留事件 ID 供去重
+- 祕密以每個資料目錄的隨機 ID 區隔，多份安裝不會互相覆寫
+
+### 10. 建置
 
 五個 target 都在 GitHub Actions 的原生 runner 建置與測試。Linux 使用 musl 靜態連結。不以交叉編譯作為 release 來源，因為 process tree、金鑰儲存與自動啟動都需要在真實平台測試。
 
@@ -149,6 +160,7 @@ cloudflared 版本與各平台 SHA-256 編譯進執行檔，隨 broker 發佈更
 - **[處理超過 50 秒需要多點一次]** → 接受此取捨以保證免費；可開啟 push
 - **[Quick tunnel 不穩定或被限制]** → 自動重啟、狀態顯示、引導使用 named tunnel
 - **[未簽章的執行檔在 Windows 與 macOS 會被警告]** → 限 beta 使用；正式版前以獨立 change 處理簽章與公證
+- **[macOS 未簽章的執行檔更新後，Keychain 可能再次詢問授權，背景執行時會卡住]** → 待 11.1 實測；簽章後的正式版可避免
 - **[LINE 內容經過 Cloudflare 與 LINE]** → 在設定流程與隱私說明中揭露
 
 ## Migration Plan

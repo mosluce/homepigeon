@@ -14,4 +14,4 @@ multiple-versions = "warn"
 
 [licenses]
 # Add a license only after checking that it fits MIT OR Apache-2.0 distribution.
-allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
+allow = ["Apache-2.0", "MIT", "Unicode-3.0", "Zlib"]

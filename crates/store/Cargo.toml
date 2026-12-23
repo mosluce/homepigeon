@@ -9,3 +9,20 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+getrandom.workspace = true
+homepigeon-core.workspace = true
+keyring.workspace = true
+rusqlite.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+# For the secrets file that replaces a missing Secret Service.
+[target.'cfg(target_os = "linux")'.dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true

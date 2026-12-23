@@ -14,6 +14,7 @@ workspace = true
 anyhow.workspace = true
 clap.workspace = true
 etcetera.workspace = true
+homepigeon-store.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

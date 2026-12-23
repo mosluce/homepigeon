@@ -22,7 +22,7 @@ cargo deny check
 | crate | 職責 |
 |---|---|
 | `core` | 領域型別，`Channel` / `Agent` / `Tunnel` traits，測試用 fake |
-| `store` | SQLite 與祕密儲存（未實作） |
+| `store` | SQLite、升級與備份、保留期限、祕密儲存 |
 | `channel-line` | LINE adapter（未實作） |
 | `agent-claude` | Claude Code adapter（未實作） |
 | `tunnel` | cloudflared 與自備 URL（未實作） |

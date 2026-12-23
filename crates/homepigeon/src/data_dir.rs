@@ -33,6 +33,10 @@ impl DataDir {
         Ok(Self(path))
     }
 
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
     pub fn logs(&self) -> PathBuf {
         self.0.join("logs")
     }

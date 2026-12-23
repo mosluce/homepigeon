@@ -1,7 +1,12 @@
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
+use homepigeon_store::{Retention, Store};
 
 use crate::{data_dir::DataDir, logging};
 
@@ -50,16 +55,37 @@ fn run(data: &DataDir) -> anyhow::Result<()> {
     // Held until the function returns; the OS releases it if we crash.
     let _lock = data.lock()?;
     let _logs = logging::init(&data.logs())?;
+    let store = Arc::new(Store::open(data.path())?);
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("could not start the async runtime")?
         .block_on(async {
+            let cleaner = tokio::spawn(clean_up_daily(store));
             tracing::info!(version = env!("CARGO_PKG_VERSION"), "broker started");
             tokio::signal::ctrl_c()
                 .await
                 .context("could not listen for Ctrl-C")?;
+            cleaner.abort();
             tracing::info!("broker stopped");
             Ok(())
         })
+}
+
+/// Deletes expired data now and then once a day. A failure only delays it.
+async fn clean_up_daily(store: Arc<Store>) {
+    let mut timer = tokio::time::interval(Duration::from_secs(24 * 60 * 60));
+    loop {
+        timer.tick().await;
+        let store = store.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            store.clean_up(SystemTime::now(), Retention::default())
+        })
+        .await;
+        match result {
+            Ok(Ok(cleaned)) => tracing::info!(?cleaned, "expired data deleted"),
+            Ok(Err(error)) => tracing::warn!(%error, "could not delete expired data"),
+            Err(error) => tracing::error!(%error, "the clean-up task crashed"),
+        }
+    }
 }

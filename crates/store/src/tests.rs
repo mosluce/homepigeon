@@ -1,0 +1,287 @@
+use std::{fs, path::Path};
+
+use super::*;
+
+const V1: &[&str] = &["CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;"];
+const V2: &[&str] = &[V1[0], "ALTER TABLE settings ADD COLUMN note TEXT;"];
+const V2_BROKEN: &[&str] = &[
+    V1[0],
+    "ALTER TABLE settings ADD COLUMN note TEXT; INSERT INTO missing VALUES (1);",
+];
+const DAY: Duration = Duration::from_secs(86_400);
+
+fn sql(store: &Store, statements: &str) {
+    store.connection().execute_batch(statements).unwrap();
+}
+
+fn count(store: &Store, table: &str) -> i64 {
+    store
+        .connection()
+        .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+        .unwrap()
+}
+
+/// Every file in the directory with its contents.
+fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .map(|p| {
+            (
+                p.file_name().unwrap().to_string_lossy().into_owned(),
+                fs::read(&p).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn contains(dir: &Path, needle: &str) -> bool {
+    snapshot(dir)
+        .iter()
+        .any(|(_, bytes)| bytes.windows(needle.len()).any(|w| w == needle.as_bytes()))
+}
+
+#[test]
+fn data_survives_reopening() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let id = store.installation_id().unwrap();
+    store.set_setting("k", "old").unwrap();
+    store.set_setting("k", "new").unwrap();
+    drop(store);
+
+    let store = Store::open(dir.path()).unwrap();
+    assert_eq!(store.setting("k").unwrap().as_deref(), Some("new"));
+    assert_eq!(store.setting("missing").unwrap(), None);
+    assert_eq!(store.installation_id().unwrap(), id);
+    assert_eq!(id.len(), 16);
+    assert!(migrate::backups(dir.path()).unwrap().is_empty());
+}
+
+#[test]
+fn upgrading_keeps_the_data_and_leaves_a_usable_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    Store::open_with(dir.path(), V1)
+        .unwrap()
+        .set_setting("k", "v")
+        .unwrap();
+
+    let store = Store::open_with(dir.path(), V2).unwrap();
+    assert_eq!(store.setting("k").unwrap().as_deref(), Some("v"));
+    sql(&store, "UPDATE settings SET note = 'added'");
+    drop(store);
+
+    // Restoring the backup is how an owner goes back to the old version.
+    let backups = migrate::backups(dir.path()).unwrap();
+    assert_eq!(backups.len(), 1);
+    let restored = tempfile::tempdir().unwrap();
+    fs::copy(&backups[0], restored.path().join(FILE_NAME)).unwrap();
+    let old = Store::open_with(restored.path(), V1).unwrap();
+    assert_eq!(old.setting("k").unwrap().as_deref(), Some("v"));
+}
+
+#[test]
+fn a_failed_upgrade_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    Store::open_with(dir.path(), V1)
+        .unwrap()
+        .set_setting("k", "v")
+        .unwrap();
+    for _ in 0..5 {
+        assert!(Store::open_with(dir.path(), V2_BROKEN).is_err());
+    }
+    // Repeated failures do not pile up backups.
+    assert_eq!(migrate::backups(dir.path()).unwrap().len(), 3);
+
+    let store = Store::open_with(dir.path(), V1).unwrap();
+    assert_eq!(store.setting("k").unwrap().as_deref(), Some("v"));
+    assert!(
+        store
+            .connection()
+            .prepare("SELECT note FROM settings")
+            .is_err()
+    );
+}
+
+#[test]
+fn newer_data_is_refused_and_left_untouched() {
+    let refused = |dir: &Path| {
+        assert!(matches!(
+            Store::open_with(dir, V1),
+            Err(StoreError::TooNew {
+                found: 2,
+                supported: 1
+            })
+        ));
+    };
+    // SQLite may leave an empty log and a rebuildable index next to the
+    // database, so compare the files that hold data.
+    let data = |dir: &Path| {
+        let mut files = snapshot(dir);
+        files.retain(|(name, bytes)| !name.ends_with("-shm") && !bytes.is_empty());
+        files
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_with(dir.path(), V2).unwrap();
+    store.set_setting("k", "v").unwrap();
+    // While the newer version is open, or after it crashed, its data is still
+    // in the write-ahead log.
+    let before = data(dir.path());
+    assert_eq!(before.len(), 2);
+    refused(dir.path());
+    assert_eq!(data(dir.path()), before);
+
+    drop(store);
+    let before = data(dir.path());
+    assert_eq!(before.len(), 1);
+    refused(dir.path());
+    assert_eq!(data(dir.path()), before);
+
+    let store = Store::open_with(dir.path(), V2).unwrap();
+    assert_eq!(store.setting("k").unwrap().as_deref(), Some("v"));
+}
+
+#[test]
+fn another_programs_database_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE theirs (x)")
+        .unwrap();
+    let before = snapshot(dir.path());
+    assert!(matches!(
+        Store::open(dir.path()),
+        Err(StoreError::NotOurs(_))
+    ));
+    assert_eq!(snapshot(dir.path()), before);
+}
+
+#[test]
+fn an_interrupted_first_start_recovers() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join(FILE_NAME), "").unwrap();
+    Store::open(dir.path()).unwrap();
+
+    // Cut off after switching to WAL but before the tables were created.
+    let dir = tempfile::tempdir().unwrap();
+    Connection::open(dir.path().join(FILE_NAME))
+        .unwrap()
+        .pragma_update(None, "journal_mode", "WAL")
+        .unwrap();
+    Store::open(dir.path()).unwrap();
+}
+
+#[test]
+fn the_schema_rejects_impossible_states() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    add_run(&store, 1, "running", 0, "secret");
+    let rejected = [
+        "INSERT INTO owner VALUES (2, 'line', 'u', 0)",
+        "INSERT INTO events (channel_id, event_id, sender_id, chat_id, kind, occurred_at, received_at)
+         VALUES ('line', 'e1', 'u', 'u', 'text', 0, 0)",
+        "INSERT INTO events (id, channel_id, event_id, sender_id, chat_id, kind, occurred_at, received_at)
+         VALUES (2, 'line', 'e2', 'u', 'u', 'text', 0, 0);
+         INSERT INTO runs (event_id, channel_id, chat_id, state, created_at)
+         VALUES (2, 'line', 'u', 'running', 0)",
+        "INSERT INTO approvals (id, run_id, tool, created_at) VALUES ('a', 99, 'Bash', 0)",
+        "INSERT INTO approvals (id, run_id, tool, state, created_at) VALUES ('a', 1, 'Bash', 'allowed', 0)",
+    ];
+    for statement in rejected {
+        let result = store.connection().execute_batch(statement);
+        assert!(
+            matches!(&result, Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation)),
+            "{statement}: {result:?}"
+        );
+    }
+}
+
+/// Adds an event, its run, a reply and an approval, all at `at` milliseconds.
+fn add_run(store: &Store, n: i64, state: &str, at: i64, text: &str) {
+    let finished = if matches!(state, "queued" | "running") {
+        "NULL".to_string()
+    } else {
+        at.to_string()
+    };
+    sql(
+        store,
+        &format!(
+            "INSERT INTO events VALUES ({n}, 'line', 'e{n}', 'u', 'u', 'text', '{text}', 'tok', {at}, {at}, {at});
+             INSERT INTO runs VALUES ({n}, {n}, 'line', 'u', '{state}', 's', NULL, {at}, {at}, {finished});
+             INSERT INTO outbox VALUES ({n}, {n}, 'line', 'u', '{text}', 'delivered', {at}, {at});
+             INSERT INTO approvals VALUES ('a{n}', {n}, 'Bash', '{text}', 'allowed', {at}, {at});"
+        ),
+    );
+}
+
+#[test]
+fn clean_up_removes_only_expired_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let now = SystemTime::now();
+    let ago = |days: u32| unix_millis(now - days * DAY);
+    add_run(&store, 1, "succeeded", ago(31), "old");
+    add_run(&store, 2, "succeeded", ago(29), "recent");
+    add_run(&store, 3, "running", ago(31), "active");
+    add_run(&store, 4, "succeeded", ago(31), "waiting");
+    sql(
+        &store,
+        &format!(
+            "UPDATE outbox SET state = 'pending', delivered_at = NULL, created_at = {} WHERE id = 4;
+             INSERT INTO outbox VALUES (5, NULL, 'line', 'u', 'uncollected', 'pending', {}, NULL);
+             INSERT INTO events VALUES (6, 'line', 'e6', 'u', 'u', 'text', 'unprocessed', NULL, 0, 0, NULL);",
+            ago(6),
+            ago(8),
+        ),
+    );
+
+    let cleaned = store.clean_up(now, Retention::default()).unwrap();
+    assert_eq!(
+        cleaned,
+        Cleaned {
+            messages: 3, // 1, 3 (delivered long ago) and 5
+            events: 1,
+            backups: 0
+        }
+    );
+    let left: Vec<i64> = {
+        let connection = store.connection();
+        let mut query = connection
+            .prepare("SELECT id FROM events ORDER BY id")
+            .unwrap();
+        let rows = query.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    assert_eq!(left, [2, 3, 4, 6]);
+    assert_eq!(count(&store, "runs"), 3);
+    assert_eq!(count(&store, "approvals"), 3);
+}
+
+#[test]
+fn erasing_history_leaves_no_trace_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        // An upgrade backup that contains a message.
+        let old = Store::open(dir.path()).unwrap();
+        add_run(&old, 1, "succeeded", 1, "ERASE-ME-PLEASE");
+        migrate::back_up(&old.connection(), dir.path(), 1).unwrap();
+    }
+    let store = Store::open(dir.path()).unwrap();
+    add_run(&store, 2, "running", 2, "STILL-NEEDED");
+    store.set_setting("k", "v").unwrap();
+    assert!(contains(dir.path(), "ERASE-ME-PLEASE"));
+
+    store.erase_history().unwrap();
+
+    assert!(!contains(dir.path(), "ERASE-ME-PLEASE"));
+    assert!(migrate::backups(dir.path()).unwrap().is_empty());
+    assert!(contains(dir.path(), "STILL-NEEDED"));
+    assert_eq!(count(&store, "runs"), 1);
+    // Both ids remain, so redelivered events are still recognised.
+    assert_eq!(count(&store, "events"), 2);
+    assert_eq!(store.setting("k").unwrap().as_deref(), Some("v"));
+}
