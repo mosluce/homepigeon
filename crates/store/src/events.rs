@@ -1,19 +1,12 @@
 //! The inbox. Events are durable before a channel acknowledges them.
 
-use std::{
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use async_trait::async_trait;
 use homepigeon_core::{
-    channel::{
-        ChannelId, ChatId, EventId, EventSink, Inbound, InboundBody, NotStored, ReplyHandle,
-        SenderId,
-    },
+    channel::{ChannelId, ChatId, EventId, Inbound, InboundBody, ReplyHandle, SenderId},
     sensitive::Sensitive,
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::{Result, Store, millis, unix_millis};
 
@@ -31,44 +24,6 @@ pub struct StoredEvent {
 }
 
 impl Store {
-    /// Stores all events or none, and returns how many were new. An event that
-    /// was seen before is skipped, whatever became of it.
-    pub fn record_events(&self, events: Vec<Inbound>) -> Result<usize> {
-        let received_at = unix_millis(SystemTime::now());
-        let mut connection = self.connection();
-        let transaction = connection.transaction()?;
-        let mut new = 0;
-        {
-            let mut insert = transaction.prepare_cached(
-                "INSERT INTO events
-                     (channel_id, event_id, sender_id, chat_id, kind, body, reply_token,
-                      occurred_at, received_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                 ON CONFLICT (channel_id, event_id) DO NOTHING",
-            )?;
-            for event in events {
-                let (kind, body) = match event.body {
-                    InboundBody::Text(text) => ("text", Some(text.into_exposed())),
-                    InboundBody::Action(data) => ("action", Some(data.into_exposed())),
-                    InboundBody::Unsupported => ("unsupported", None),
-                };
-                new += insert.execute(params![
-                    event.channel.as_str(),
-                    event.event_id.as_str(),
-                    event.sender.as_str(),
-                    event.chat.as_str(),
-                    kind,
-                    body,
-                    event.reply.map(|r| r.into_token().into_exposed()),
-                    unix_millis(event.occurred_at),
-                    received_at,
-                ])?;
-            }
-        }
-        transaction.commit()?;
-        Ok(new)
-    }
-
     /// The oldest event that nothing has handled yet. It stays first in line
     /// until [`Store::finish_event`] or [`Store::queue_run`] is called.
     pub fn next_event(&self) -> Result<Option<StoredEvent>> {
@@ -176,26 +131,32 @@ impl Store {
     }
 }
 
-/// Lets channels write to the store from async code.
-pub struct EventLog(pub Arc<Store>);
-
-#[async_trait]
-impl EventSink for EventLog {
-    async fn accept(&self, events: Vec<Inbound>) -> Result<(), NotStored> {
-        let store = self.0.clone();
-        match tokio::task::spawn_blocking(move || store.record_events(events)).await {
-            Ok(Ok(new)) => {
-                tracing::debug!(new, "events stored");
-                Ok(())
-            }
-            Ok(Err(error)) => {
-                tracing::error!(%error, "events could not be stored");
-                Err(NotStored)
-            }
-            Err(error) => {
-                tracing::error!(%error, "storing events crashed");
-                Err(NotStored)
-            }
-        }
-    }
+/// Stores an event unless it was seen before, whatever became of it. Returns
+/// whether it was new. The caller must have checked the sender.
+pub(crate) fn insert(transaction: &Transaction<'_>, event: Inbound) -> rusqlite::Result<bool> {
+    let (kind, body) = match event.body {
+        InboundBody::Text(text) => ("text", Some(text.into_exposed())),
+        InboundBody::Action(data) => ("action", Some(data.into_exposed())),
+        InboundBody::Unsupported => ("unsupported", None),
+    };
+    let new = transaction
+        .prepare_cached(
+            "INSERT INTO events
+                 (channel_id, event_id, sender_id, chat_id, kind, body, reply_token,
+                  occurred_at, received_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT (channel_id, event_id) DO NOTHING",
+        )?
+        .execute(params![
+            event.channel.as_str(),
+            event.event_id.as_str(),
+            event.sender.as_str(),
+            event.chat.as_str(),
+            kind,
+            body,
+            event.reply.map(|r| r.into_token().into_exposed()),
+            unix_millis(event.occurred_at),
+            unix_millis(SystemTime::now()),
+        ])?;
+    Ok(new > 0)
 }

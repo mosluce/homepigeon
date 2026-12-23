@@ -123,6 +123,13 @@ Broker 執行檔兼作 stdio MCP server（隱藏子命令 `mcp-approval`），�
 
 讓他人透過 broker 使用等同讓對方操作這台電腦，也可能構成代他人使用訂閱的情況。單一擁有者同時簡化安全與條款問題。Schema 仍以 `channel_id + sender_id` 識別寄件者，避免日後大改。
 
+`Gatekeeper` 是事件寫入資料庫的唯一入口，身分檢查、配對與寫入在同一個 transaction 內完成：
+
+- 配對碼為 8 個 Crockford Base32 字元（40 bits），只存在記憶體，重新啟動即失效
+- 只有格式像配對碼的訊息才計入錯誤次數，陌生人閒聊不會使配對碼失效；擁有者自己的訊息也不計入
+- 配對訊息以 action 事件存入，讓它的 reply token 可送出配對完成通知；重送時會被去重，不會因寄件者已是擁有者而傳給 agent
+- 更換或解除擁有者時，待處理訊息、待領結果、待核准請求與對話 session 全部清除
+
 ### 7. Quick tunnel 為預設，但不是長期方案
 
 Quick tunnel 不需帳號，最適合首次體驗，但 URL 每次啟動都會改變，因此每次都要同步到 LINE。長期使用者由 console 引導改用 named tunnel。

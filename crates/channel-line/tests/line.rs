@@ -23,7 +23,7 @@ use homepigeon_core::{
     channel::{Channel, ChannelId, ChatId, InboundBody, Outbound, ReplyHandle, SendError},
     sensitive::Sensitive,
 };
-use homepigeon_store::{EventLog, Store};
+use homepigeon_store::{Gatekeeper, Store};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use tokio::net::TcpListener;
@@ -101,14 +101,23 @@ impl Webhook {
         let store = Arc::new(Store::open(dir).unwrap());
         let (channel, url) = channel("http://127.0.0.1:1").await;
         let shutdown = CancellationToken::new();
-        let sink = Arc::new(EventLog(store.clone()));
+        let sink = Arc::new(Gatekeeper::new(store.clone(), "paired").unwrap());
         let stop = shutdown.clone();
+        let gatekeeper = sink.clone();
         tokio::spawn(async move { channel.run(sink, stop).await.unwrap() });
-        Self {
+        let webhook = Self {
             store,
             url,
             shutdown,
+        };
+        if gatekeeper.owner().borrow().is_none() {
+            // Pair U1 the way a person does.
+            let code = gatekeeper.start_pairing(false).unwrap().into_exposed();
+            let message = json!({ "message": { "id": "0", "type": "text", "text": code } });
+            assert_eq!(webhook.deliver(json!([event("pair", message)])).await, 200);
+            assert_eq!(webhook.take(), Some(InboundBody::Action(secret("paired"))));
         }
+        webhook
     }
 
     async fn post(&self, body: String, signature: Option<String>) -> u16 {
@@ -312,6 +321,7 @@ async fn only_direct_messages_and_button_taps_are_accepted() {
     let dir = tempfile::tempdir().unwrap();
     let webhook = Webhook::start(dir.path()).await;
     let events = json!([
+        event("stranger", json!({ "source": { "type": "user", "userId": "U2" } })),
         event("group", json!({ "source": { "type": "group", "groupId": "G", "userId": "U1" } })),
         event("room", json!({ "source": { "type": "room", "roomId": "R", "userId": "U1" } })),
         event("standby", json!({ "mode": "standby" })),

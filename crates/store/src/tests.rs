@@ -311,6 +311,21 @@ mod inbox {
         }
     }
 
+    fn record(store: &Store, events: Vec<Inbound>) -> usize {
+        let mut connection = store.connection();
+        let transaction = connection.transaction().unwrap();
+        let new = events
+            .into_iter()
+            .filter_map(|e| {
+                crate::events::insert(&transaction, e)
+                    .unwrap()
+                    .then_some(())
+            })
+            .count();
+        transaction.commit().unwrap();
+        new
+    }
+
     fn next_id(store: &Store) -> Option<String> {
         let event = store.next_event().unwrap()?;
         Some(event.event_id.as_str().to_string())
@@ -323,12 +338,7 @@ mod inbox {
         let fresh = |id| event(id, Duration::ZERO);
 
         // Stopped after storing: the event is still there, with its content.
-        assert_eq!(
-            reopen()
-                .record_events(vec![fresh("a"), fresh("b")])
-                .unwrap(),
-            2
-        );
+        assert_eq!(record(&reopen(), vec![fresh("a"), fresh("b")]), 2);
         let store = reopen();
         let first = store.next_event().unwrap().unwrap();
         assert_eq!(first.event_id.as_str(), "a");
@@ -339,17 +349,14 @@ mod inbox {
         );
 
         // Redelivered before it was handled.
-        assert_eq!(
-            store.record_events(vec![fresh("a"), fresh("c")]).unwrap(),
-            1
-        );
+        assert_eq!(record(&store, vec![fresh("a"), fresh("c")]), 1);
         assert!(store.queue_run(first.id).unwrap().is_some());
         drop(store);
 
         // Stopped after queueing: one queued run, not handled again.
         let store = reopen();
         assert_eq!(store.queue_run(first.id).unwrap(), None);
-        assert_eq!(store.record_events(vec![fresh("a")]).unwrap(), 0);
+        assert_eq!(record(&store, vec![fresh("a")]), 0);
         assert_eq!(count(&store, "runs WHERE state = 'queued'"), 1);
         assert_eq!(next_id(&store).as_deref(), Some("b"));
 
@@ -369,14 +376,15 @@ mod inbox {
         let minutes = |n: u64| Duration::from_secs(n * 60);
         let mut sticker = event("old-sticker", minutes(11));
         sticker.body = InboundBody::Unsupported;
-        store
-            .record_events(vec![
+        record(
+            &store,
+            vec![
                 event("old-queued", minutes(12)),
                 event("old", minutes(11)),
                 sticker,
                 event("recent", minutes(9)),
-            ])
-            .unwrap();
+            ],
+        );
         let queued = store.next_event().unwrap().unwrap();
         store.queue_run(queued.id).unwrap().unwrap();
 
