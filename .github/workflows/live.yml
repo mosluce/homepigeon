@@ -1,0 +1,26 @@
+# Tests against services that others run. Started by hand, because their
+# failures say nothing about a change.
+name: Live
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tunnel:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: download and run cloudflared
+        run: cargo test -p homepigeon-tunnel --test release --locked -- --ignored --nocapture
+      - name: open a quick tunnel
+        run: cargo test -p homepigeon-tunnel --test tunnel --locked -- --ignored --nocapture

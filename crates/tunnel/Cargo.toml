@@ -9,3 +9,27 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[[bin]]
+# Stands in for the real program in this package's tests.
+name = "fake-cloudflared"
+test = false
+
+[dependencies]
+async-trait.workspace = true
+flate2.workspace = true
+homepigeon-core.workspace = true
+homepigeon-process.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "process"] }
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+axum.workspace = true

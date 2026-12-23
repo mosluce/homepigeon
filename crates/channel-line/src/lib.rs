@@ -2,6 +2,7 @@
 
 pub mod client;
 mod format;
+pub mod link;
 mod message;
 mod webhook;
 

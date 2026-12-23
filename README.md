@@ -26,7 +26,8 @@ cargo deny check
 | `broker` | 排隊與執行 agent，把結果送達擁有者，處理 `/new`、`/stop`、`/status`、時限與中斷 |
 | `channel-line` | LINE webhook、Messaging API、Markdown 轉純文字與切分 |
 | `agent-claude` | 尋找並執行 Claude Code、解析輸出、終止 process tree |
-| `tunnel` | cloudflared 與自備 URL（未實作） |
+| `process` | 尋找、啟動與終止其他程式 |
+| `tunnel` | cloudflared 的下載、執行與監控，以及自備 URL |
 | `console` | 本機 web console（未實作） |
 | `homepigeon` | CLI、資料目錄、log、daemon 組裝 |
 

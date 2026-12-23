@@ -39,9 +39,11 @@ pub fn router(
     channel_secret: Sensitive<String>,
     sink: Arc<dyn EventSink>,
 ) -> Router {
+    let instance = uuid::Uuid::new_v4().to_string();
     Router::new()
         .route(WEBHOOK_PATH, post(receive))
-        .route("/healthz", get(async || "ok"))
+        // Tells whether a public URL leads to this very process.
+        .route("/healthz", get(async move || instance))
         .with_state(Arc::new(Webhook {
             channel,
             channel_secret,

@@ -57,6 +57,7 @@ Public 與 console 使用不同 port 和不同 router。tunnel 只指向前者�
 | `broker` | 處理事件、排隊與執行 agent、送達結果、`/new`、`/stop`、`/status`、時限與中斷 |
 | `channel-line` | 驗簽、LINE API、格式轉換 |
 | `agent-claude` | CLI 偵測、執行、輸出解析、approval MCP server |
+| `process` | 尋找、啟動與終止其他程式 |
 | `tunnel` | cloudflared 取得與監控、自備 URL |
 | `console` | 本機 web console |
 | `homepigeon` | CLI、daemon 組裝、自動啟動 |
@@ -160,7 +161,18 @@ Broker 執行檔兼作 stdio MCP server（隱藏子命令 `mcp-approval`），�
 
 Quick tunnel 不需帳號，最適合首次體驗，但 URL 每次啟動都會改變，因此每次都要同步到 LINE。長期使用者由 console 引導改用 named tunnel。
 
-cloudflared 版本與各平台 SHA-256 編譯進執行檔，隨 broker 發佈更新。替代方案是雲端 relay，體驗更穩定，但專案方會經手訊息並承擔營運成本，不符合產品定位。
+- **以實際連得到為準**：`/healthz` 回傳每次啟動隨機產生的 ID，從公開網址讀到相同 ID 才算連線中。2026-12-23 實測 quick tunnel 時，cloudflared 回報已註冊，但網址的 DNS 記錄始終沒有建立，因此不能只相信它的 log
+- **不提早查詢 DNS**：網址還沒生效就查詢，會讓「不存在」的結果被快取。檢查 quick tunnel 時改用同一組伺服器的既有名稱 `api.trycloudflare.com` 取得位址；最終以 LINE 自己的測試確認
+- **重新啟動的條件**：只有連得到 Cloudflare、但網址沒有連回本機時才重新啟動 cloudflared。網路中斷時它會自行重連並保留網址
+- **重試間隔**：網路問題最長 30 秒，以便休眠後儘快恢復；Cloudflare 端的問題最長 5 分鐘
+- 使用空的設定檔並移除 `TUNNEL_*` 環境變數，避免受使用者其他 tunnel 的設定影響。Named tunnel 的 token 以環境變數傳入，不出現在命令列；其公開 hostname 需指向固定的本機 port
+- Unix 上 broker 被強制終止時，cloudflared 會殘留，但只會指向已關閉的 port
+
+cloudflared 版本與各平台 SHA-256 編譯進執行檔，隨 broker 發佈更新。下載檔與解壓後的執行檔各有一個雜湊，且每次啟動前都重新驗證執行檔。
+
+Webhook URL 的同步記住自己最近設定的兩個 URL，其他 URL 都視為別的服務，須經同意才覆寫。同意只對當時顯示的那個 URL 有效一次。
+
+替代方案是雲端 relay，體驗更穩定，但專案方會經手訊息並承擔營運成本，不符合產品定位。
 
 ### 8. 自動啟動使用使用者層級機制
 

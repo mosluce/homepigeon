@@ -51,6 +51,10 @@
 - **WHEN** cloudflared 異常結束
 - **THEN** 系統自動重新啟動它，console 在恢復前顯示離線
 
+#### Scenario: 網址沒有生效
+- **WHEN** cloudflared 回報已連線，但公開 URL 無法連到本機
+- **THEN** 系統不顯示為連線中，說明網址沒有生效，並以較長的間隔重試
+
 #### Scenario: 從休眠恢復
 - **WHEN** 電腦從休眠喚醒且網路恢復
 - **THEN** 系統在 2 分鐘內恢復連線，不需使用者操作

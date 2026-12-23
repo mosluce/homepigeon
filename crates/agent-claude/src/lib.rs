@@ -6,7 +6,6 @@
 mod approval;
 mod locate;
 mod output;
-mod process;
 
 use std::{
     io,
@@ -21,6 +20,7 @@ use homepigeon_core::{
     agent::{Agent, AgentError, AgentInfo, RunHost, RunOutcome, RunRequest},
     sensitive::Sensitive,
 };
+use homepigeon_process::ProcessTree;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
@@ -28,7 +28,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{approval::Desk, output::Transcript, process::ProcessTree};
+use crate::{approval::Desk, output::Transcript};
 
 pub use crate::approval::{APPROVAL_COMMAND, serve_approvals};
 

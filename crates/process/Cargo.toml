@@ -1,0 +1,23 @@
+[package]
+name = "homepigeon-process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tokio = { workspace = true, features = ["process"] }
+
+[target.'cfg(unix)'.dependencies]
+sysinfo.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+process-wrap.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

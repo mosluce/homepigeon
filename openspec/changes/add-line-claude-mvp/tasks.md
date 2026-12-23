@@ -61,10 +61,11 @@
 
 ## 9. Tunnel
 
-- [ ] 9.1 實作 cloudflared 偵測、經同意的下載、SHA-256 驗證與 macOS 解壓縮
-- [ ] 9.2 實作 quick tunnel、named tunnel 與自備 URL
-- [ ] 9.3 實作 webhook URL 同步、覆寫確認與「Use webhook」檢查
-- [ ] 9.4 實作健康檢查、漸增間隔重啟與結束清理，三平台測試休眠恢復
+- [x] 9.1 實作 cloudflared 偵測、經同意的下載、SHA-256 驗證與 macOS 解壓縮
+- [x] 9.2 實作 quick tunnel、named tunnel 與自備 URL
+- [x] 9.3 實作 webhook URL 同步、覆寫確認與「Use webhook」檢查
+- [x] 9.4 實作健康檢查、漸增間隔重啟與結束清理，三平台以模擬的斷線與失效測試恢復（真實休眠在 11.4 驗證）
+- [ ] 9.5 以真實的 quick tunnel 與 named tunnel 各完成一次連線（quick tunnel 用手動觸發的 Live workflow）
 
 ## 10. Console
 

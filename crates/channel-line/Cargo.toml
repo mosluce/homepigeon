@@ -16,6 +16,7 @@ axum.workspace = true
 base64.workspace = true
 hmac.workspace = true
 homepigeon-core.workspace = true
+homepigeon-store.workspace = true
 pulldown-cmark.workspace = true
 reqwest.workspace = true
 serde.workspace = true
@@ -29,5 +30,5 @@ unicode-segmentation.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-homepigeon-store.workspace = true
+axum = { workspace = true, features = ["json"] }
 tempfile.workspace = true
