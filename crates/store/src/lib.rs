@@ -2,6 +2,7 @@
 //!
 //! Everything here blocks, so async code must call it through `spawn_blocking`.
 
+mod events;
 mod history;
 mod migrate;
 pub mod secrets;
@@ -14,6 +15,7 @@ use std::{
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+pub use events::{EventLog, StoredEvent};
 pub use history::{Cleaned, Retention};
 
 const FILE_NAME: &str = "homepigeon.db";

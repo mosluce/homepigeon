@@ -146,7 +146,15 @@ cloudflared 版本與各平台 SHA-256 編譯進執行檔，隨 broker 發佈更
 - 刪除紀錄時覆寫已刪除的內容、清空 WAL 並刪除所有升級備份，只留事件 ID 供去重
 - 祕密以每個資料目錄的隨機 ID 區隔，多份安裝不會互相覆寫
 
-### 10. 建置
+### 10. LINE 訊息的呈現
+
+- 按鈕使用 buttons template，而非 quick reply：後者在下一則訊息出現後就會消失，長時間執行時會找不到「查看結果」
+- 每頁最多 4 則文字，保留第 5 則給按鈕
+- LINE 以 UTF-16 code unit 計算長度，切分以 grapheme 為單位，優先切在換行與空白
+- 無法建立連線時自動重試，因為 LINE 確定沒收到。Reply 送出後結果不明時不重試；push 帶有 `X-Line-Retry-Key`，可安全重試一次
+- 事件在 LINE 端已是 standby 模式時忽略，由其他服務回應
+
+### 11. 建置
 
 五個 target 都在 GitHub Actions 的原生 runner 建置與測試。Linux 使用 musl 靜態連結。不以交叉編譯作為 release 來源，因為 process tree、金鑰儲存與自動啟動都需要在真實平台測試。
 

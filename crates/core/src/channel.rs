@@ -119,6 +119,10 @@ pub trait Channel: Send + Sync {
         shutdown: CancellationToken,
     ) -> Result<(), ChannelError>;
 
+    /// Converts an agent's Markdown reply to this channel's plain text and
+    /// splits it into parts that each fit one [`Outbound`] with buttons.
+    fn paginate(&self, markdown: &str) -> Vec<String>;
+
     /// Answers an event. Does not count towards a message quota.
     async fn reply(&self, handle: ReplyHandle, message: &Outbound) -> Result<(), SendError>;
 

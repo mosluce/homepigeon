@@ -11,11 +11,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+async-trait.workspace = true
 getrandom.workspace = true
 homepigeon-core.workspace = true
 keyring.workspace = true
 rusqlite.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 
 # For the secrets file that replaces a missing Secret Service.

@@ -23,11 +23,11 @@
 
 ## 4. LINE channel
 
-- [ ] 4.1 實作 public listener：body 上限、constant-time 驗簽、空事件、404 預設
-- [ ] 4.2 實作先保存再回應、`webhookEventId` 去重與重新啟動後的處理，並測試在各階段中止
-- [ ] 4.3 實作 LINE API client：reply、push、loading、bot info、webhook endpoint 的讀取、設定與測試
-- [ ] 4.4 實作事件篩選：一對一、文字、postback、不支援的類型、群組
-- [ ] 4.5 實作 Markdown 轉純文字與切分，測試 CJK、emoji、程式碼與 URL
+- [x] 4.1 實作 public listener：body 上限、constant-time 驗簽、空事件、404 預設
+- [x] 4.2 實作先保存再回應、`webhookEventId` 去重與重新啟動後的處理，並測試在各階段中止
+- [x] 4.3 實作 LINE API client：reply、push、loading、bot info、webhook endpoint 的讀取、設定與測試
+- [x] 4.4 實作事件篩選：一對一、文字、postback、不支援的類型、群組
+- [x] 4.5 實作 Markdown 轉純文字與切分，測試 CJK、emoji、程式碼與 URL
 
 ## 5. 配對
 

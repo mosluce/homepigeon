@@ -89,6 +89,10 @@ impl Channel for FakeChannel {
         Ok(())
     }
 
+    fn paginate(&self, markdown: &str) -> Vec<String> {
+        vec![markdown.to_string()]
+    }
+
     async fn reply(&self, handle: ReplyHandle, message: &Outbound) -> Result<(), SendError> {
         self.deliver(Sent::Reply {
             token: handle.into_token().into_exposed(),

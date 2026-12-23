@@ -285,3 +285,116 @@ fn erasing_history_leaves_no_trace_on_disk() {
     assert_eq!(count(&store, "events"), 2);
     assert_eq!(store.setting("k").unwrap().as_deref(), Some("v"));
 }
+
+mod inbox {
+    use homepigeon_core::{
+        channel::{
+            ChannelId, ChatId, ChatKind, EventId, Inbound, InboundBody, ReplyHandle, SenderId,
+        },
+        sensitive::Sensitive,
+    };
+
+    use super::*;
+
+    const MAX_AGE: Duration = Duration::from_secs(600);
+
+    fn event(id: &str, age: Duration) -> Inbound {
+        Inbound {
+            event_id: EventId::new(id),
+            channel: ChannelId::new("line"),
+            sender: SenderId::new("u"),
+            chat: ChatId::new("u"),
+            chat_kind: ChatKind::Direct,
+            occurred_at: SystemTime::now() - age,
+            reply: Some(ReplyHandle::new("token")),
+            body: InboundBody::Text(Sensitive::new(format!("text of {id}"))),
+        }
+    }
+
+    fn next_id(store: &Store) -> Option<String> {
+        let event = store.next_event().unwrap()?;
+        Some(event.event_id.as_str().to_string())
+    }
+
+    #[test]
+    fn events_are_handled_once_and_in_order_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let reopen = || Store::open(dir.path()).unwrap();
+        let fresh = |id| event(id, Duration::ZERO);
+
+        // Stopped after storing: the event is still there, with its content.
+        assert_eq!(
+            reopen()
+                .record_events(vec![fresh("a"), fresh("b")])
+                .unwrap(),
+            2
+        );
+        let store = reopen();
+        let first = store.next_event().unwrap().unwrap();
+        assert_eq!(first.event_id.as_str(), "a");
+        assert_eq!(first.reply, Some(ReplyHandle::new("token")));
+        assert_eq!(
+            first.body,
+            InboundBody::Text(Sensitive::new("text of a".into()))
+        );
+
+        // Redelivered before it was handled.
+        assert_eq!(
+            store.record_events(vec![fresh("a"), fresh("c")]).unwrap(),
+            1
+        );
+        assert!(store.queue_run(first.id).unwrap().is_some());
+        drop(store);
+
+        // Stopped after queueing: one queued run, not handled again.
+        let store = reopen();
+        assert_eq!(store.queue_run(first.id).unwrap(), None);
+        assert_eq!(store.record_events(vec![fresh("a")]).unwrap(), 0);
+        assert_eq!(count(&store, "runs WHERE state = 'queued'"), 1);
+        assert_eq!(next_id(&store).as_deref(), Some("b"));
+
+        for expected in ["b", "c"] {
+            let event = store.next_event().unwrap().unwrap();
+            assert_eq!(event.event_id.as_str(), expected);
+            store.finish_event(event.id).unwrap();
+        }
+        assert_eq!(next_id(&store), None);
+        assert_eq!(count(&store, "runs"), 1);
+    }
+
+    #[test]
+    fn messages_that_waited_too_long_are_reported_instead_of_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let minutes = |n: u64| Duration::from_secs(n * 60);
+        let mut sticker = event("old-sticker", minutes(11));
+        sticker.body = InboundBody::Unsupported;
+        store
+            .record_events(vec![
+                event("old-queued", minutes(12)),
+                event("old", minutes(11)),
+                sticker,
+                event("recent", minutes(9)),
+            ])
+            .unwrap();
+        let queued = store.next_event().unwrap().unwrap();
+        store.queue_run(queued.id).unwrap().unwrap();
+
+        let expire = || {
+            store
+                .expire_waiting(SystemTime::now(), MAX_AGE, "not run")
+                .unwrap()
+        };
+        assert_eq!(expire(), 2);
+        assert_eq!(expire(), 0);
+        assert_eq!(count(&store, "runs WHERE state = 'expired'"), 2);
+        assert_eq!(
+            count(
+                &store,
+                "outbox WHERE body = 'not run' AND state = 'pending'"
+            ),
+            2
+        );
+        assert_eq!(next_id(&store).as_deref(), Some("recent"));
+    }
+}

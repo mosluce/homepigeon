@@ -1,0 +1,201 @@
+//! The inbox. Events are durable before a channel acknowledges them.
+
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use async_trait::async_trait;
+use homepigeon_core::{
+    channel::{
+        ChannelId, ChatId, EventId, EventSink, Inbound, InboundBody, NotStored, ReplyHandle,
+        SenderId,
+    },
+    sensitive::Sensitive,
+};
+use rusqlite::{OptionalExtension, params};
+
+use crate::{Result, Store, millis, unix_millis};
+
+#[derive(Debug)]
+pub struct StoredEvent {
+    /// Row id, which also gives the order of arrival.
+    pub id: i64,
+    pub event_id: EventId,
+    pub channel: ChannelId,
+    pub sender: SenderId,
+    pub chat: ChatId,
+    pub occurred_at: SystemTime,
+    pub reply: Option<ReplyHandle>,
+    pub body: InboundBody,
+}
+
+impl Store {
+    /// Stores all events or none, and returns how many were new. An event that
+    /// was seen before is skipped, whatever became of it.
+    pub fn record_events(&self, events: Vec<Inbound>) -> Result<usize> {
+        let received_at = unix_millis(SystemTime::now());
+        let mut connection = self.connection();
+        let transaction = connection.transaction()?;
+        let mut new = 0;
+        {
+            let mut insert = transaction.prepare_cached(
+                "INSERT INTO events
+                     (channel_id, event_id, sender_id, chat_id, kind, body, reply_token,
+                      occurred_at, received_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT (channel_id, event_id) DO NOTHING",
+            )?;
+            for event in events {
+                let (kind, body) = match event.body {
+                    InboundBody::Text(text) => ("text", Some(text.into_exposed())),
+                    InboundBody::Action(data) => ("action", Some(data.into_exposed())),
+                    InboundBody::Unsupported => ("unsupported", None),
+                };
+                new += insert.execute(params![
+                    event.channel.as_str(),
+                    event.event_id.as_str(),
+                    event.sender.as_str(),
+                    event.chat.as_str(),
+                    kind,
+                    body,
+                    event.reply.map(|r| r.into_token().into_exposed()),
+                    unix_millis(event.occurred_at),
+                    received_at,
+                ])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(new)
+    }
+
+    /// The oldest event that nothing has handled yet. It stays first in line
+    /// until [`Store::finish_event`] or [`Store::queue_run`] is called.
+    pub fn next_event(&self) -> Result<Option<StoredEvent>> {
+        Ok(self
+            .connection()
+            .query_row(
+                "SELECT id, event_id, channel_id, sender_id, chat_id, occurred_at,
+                        reply_token, kind, body
+                 FROM events WHERE processed_at IS NULL ORDER BY id LIMIT 1",
+                [],
+                |row| {
+                    let kind: String = row.get(7)?;
+                    let body = Sensitive::new(row.get::<_, Option<String>>(8)?.unwrap_or_default());
+                    Ok(StoredEvent {
+                        id: row.get(0)?,
+                        event_id: EventId::new(row.get::<_, String>(1)?),
+                        channel: ChannelId::new(row.get::<_, String>(2)?),
+                        sender: SenderId::new(row.get::<_, String>(3)?),
+                        chat: ChatId::new(row.get::<_, String>(4)?),
+                        occurred_at: UNIX_EPOCH
+                            + Duration::from_millis(row.get::<_, i64>(5)?.try_into().unwrap_or(0)),
+                        reply: row.get::<_, Option<String>>(6)?.map(ReplyHandle::new),
+                        body: match kind.as_str() {
+                            "text" => InboundBody::Text(body),
+                            "action" => InboundBody::Action(body),
+                            _ => InboundBody::Unsupported,
+                        },
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Marks an event that needs no agent run as handled.
+    pub fn finish_event(&self, id: i64) -> Result<()> {
+        self.connection().execute(
+            "UPDATE events SET processed_at = ?2 WHERE id = ?1 AND processed_at IS NULL",
+            params![id, unix_millis(SystemTime::now())],
+        )?;
+        Ok(())
+    }
+
+    /// Marks an event as handled and queues its run in one step, so a crash
+    /// can neither lose the run nor queue it twice. Returns the run's id, or
+    /// `None` if the event was already handled.
+    pub fn queue_run(&self, event: i64) -> Result<Option<i64>> {
+        let now = unix_millis(SystemTime::now());
+        let mut connection = self.connection();
+        let transaction = connection.transaction()?;
+        let marked = transaction.execute(
+            "UPDATE events SET processed_at = ?2 WHERE id = ?1 AND processed_at IS NULL",
+            params![event, now],
+        )?;
+        if marked == 0 {
+            return Ok(None);
+        }
+        transaction.execute(
+            "INSERT INTO runs (event_id, channel_id, chat_id, state, created_at)
+             SELECT id, channel_id, chat_id, 'queued', ?2 FROM events WHERE id = ?1",
+            params![event, now],
+        )?;
+        let run = transaction.last_insert_rowid();
+        transaction.commit()?;
+        Ok(Some(run))
+    }
+
+    /// Call once at startup, before handling events. Gives up on messages that
+    /// were waiting for longer than `max_age`, and leaves `notice` in the
+    /// outbox for each so that the owner learns about it. Returns their number.
+    pub fn expire_waiting(
+        &self,
+        now: SystemTime,
+        max_age: Duration,
+        notice: &str,
+    ) -> Result<usize> {
+        let now = unix_millis(now);
+        let before = now.saturating_sub(millis(max_age));
+        let mut connection = self.connection();
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO runs (event_id, channel_id, chat_id, state, created_at)
+             SELECT id, channel_id, chat_id, 'queued', ?1 FROM events
+             WHERE processed_at IS NULL AND kind = 'text' AND occurred_at < ?2",
+            params![now, before],
+        )?;
+        transaction.execute(
+            "UPDATE events SET processed_at = ?1 WHERE processed_at IS NULL AND occurred_at < ?2",
+            params![now, before],
+        )?;
+        const WAITING: &str = "state = 'queued'
+             AND event_id IN (SELECT id FROM events WHERE occurred_at < ?2)";
+        transaction.execute(
+            &format!(
+                "INSERT INTO outbox (run_id, channel_id, chat_id, body, created_at)
+                 SELECT id, channel_id, chat_id, ?3, ?1 FROM runs WHERE {WAITING} ORDER BY event_id"
+            ),
+            params![now, before, notice],
+        )?;
+        let expired = transaction.execute(
+            &format!("UPDATE runs SET state = 'expired', finished_at = ?1 WHERE {WAITING}"),
+            params![now, before],
+        )?;
+        transaction.commit()?;
+        Ok(expired)
+    }
+}
+
+/// Lets channels write to the store from async code.
+pub struct EventLog(pub Arc<Store>);
+
+#[async_trait]
+impl EventSink for EventLog {
+    async fn accept(&self, events: Vec<Inbound>) -> Result<(), NotStored> {
+        let store = self.0.clone();
+        match tokio::task::spawn_blocking(move || store.record_events(events)).await {
+            Ok(Ok(new)) => {
+                tracing::debug!(new, "events stored");
+                Ok(())
+            }
+            Ok(Err(error)) => {
+                tracing::error!(%error, "events could not be stored");
+                Err(NotStored)
+            }
+            Err(error) => {
+                tracing::error!(%error, "storing events crashed");
+                Err(NotStored)
+            }
+        }
+    }
+}
