@@ -2,11 +2,32 @@
 
 在自己的電腦上，用自己已登入的 AI agent CLI，從 LINE 等訊息通道與它對話。
 
-> 狀態：規格階段，尚無程式碼。第一個 change 見 [`openspec/changes/add-line-claude-mvp/`](openspec/changes/add-line-claude-mvp/)。
+> 狀態：開發初期，目前只有專案骨架，還不能收發訊息。第一個 change 見 [`openspec/changes/add-line-claude-mvp/`](openspec/changes/add-line-claude-mvp/)。
 
 - 技術棧：Rust，單一執行檔，支援 Windows、Linux、macOS
 - MVP：LINE 一對一聊天 + Claude Code + cloudflared tunnel
 - 規格流程：OpenSpec（`openspec list`、`openspec validate --all --strict`）
+
+## 開發
+
+需要 Rust 1.100 以上。
+
+```sh
+cargo run -- run                  # 啟動 broker，Ctrl-C 結束
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo deny check
+```
+
+| crate | 職責 |
+|---|---|
+| `core` | 領域型別，`Channel` / `Agent` / `Tunnel` traits，測試用 fake |
+| `store` | SQLite 與祕密儲存（未實作） |
+| `channel-line` | LINE adapter（未實作） |
+| `agent-claude` | Claude Code adapter（未實作） |
+| `tunnel` | cloudflared 與自備 URL（未實作） |
+| `console` | 本機 web console（未實作） |
+| `homepigeon` | CLI、資料目錄、log、daemon 組裝 |
 
 ## 授權
 

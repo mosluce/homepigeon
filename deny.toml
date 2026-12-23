@@ -1,0 +1,17 @@
+# Dependency policy, checked in CI with cargo-deny.
+
+[advisories]
+yanked = "deny"
+# Every ignore needs the advisory id and why it does not affect us.
+ignore = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[bans]
+multiple-versions = "warn"
+
+[licenses]
+# Add a license only after checking that it fits MIT OR Apache-2.0 distribution.
+allow = ["Apache-2.0", "MIT", "Unicode-3.0"]

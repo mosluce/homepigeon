@@ -1,0 +1,101 @@
+//! Agent command line programs such as Claude Code.
+
+use std::{path::PathBuf, sync::Arc};
+
+use async_trait::async_trait;
+use tokio_util::sync::CancellationToken;
+
+use crate::{id, sensitive::Sensitive};
+
+id!(
+    /// A conversation, as identified by the agent.
+    SessionId
+);
+id!(
+    /// One permission request. Must be unguessable.
+    ApprovalId
+);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentInfo {
+    pub program: PathBuf,
+    pub version: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RunRequest {
+    pub prompt: Sensitive<String>,
+    pub working_dir: PathBuf,
+    /// The conversation to continue, or `None` to start a new one.
+    pub resume: Option<SessionId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunOutcome {
+    pub session: SessionId,
+    pub reply: Sensitive<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalRequest {
+    pub id: ApprovalId,
+    pub tool: String,
+    /// The exact tool input as JSON, which is what runs if approved.
+    pub input: Sensitive<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    Allow,
+    Deny,
+    /// Nobody answered in time. The action must not run.
+    TimedOut,
+}
+
+impl Decision {
+    pub fn is_allowed(self) -> bool {
+        matches!(self, Self::Allow)
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum AgentError {
+    #[error("the agent program was not found")]
+    NotFound,
+    #[error("the agent version {found} is older than the required {required}")]
+    TooOld { found: String, required: String },
+    #[error("the agent is not signed in")]
+    NotSignedIn,
+    #[error("the session to continue no longer exists")]
+    SessionNotFound,
+    #[error("the run was stopped")]
+    Cancelled,
+    #[error("the agent failed: {0}")]
+    Failed(String),
+}
+
+/// What an agent needs from the broker during a run.
+#[async_trait]
+pub trait RunHost: Send + Sync {
+    /// Called as soon as the agent confirms its session, so the conversation
+    /// survives a crash later in the run.
+    async fn session_started(&self, session: &SessionId);
+
+    /// Asks the owner. Any failure to get an answer must be a refusal.
+    async fn decide(&self, request: ApprovalRequest) -> Decision;
+}
+
+#[async_trait]
+pub trait Agent: Send + Sync {
+    /// Finds the program and checks that it can be used.
+    async fn probe(&self) -> Result<AgentInfo, AgentError>;
+
+    /// Runs one prompt to completion. Cancelling must end the agent and all
+    /// of its child processes before this returns.
+    async fn run(
+        &self,
+        request: RunRequest,
+        host: Arc<dyn RunHost>,
+        cancel: CancellationToken,
+    ) -> Result<RunOutcome, AgentError>;
+}
