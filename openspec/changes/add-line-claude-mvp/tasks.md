@@ -18,7 +18,7 @@
 
 - [x] 3.1 建立 schema：events、runs、sessions、outbox、approvals、owner、settings
 - [x] 3.2 實作 migration、遷移前備份與拒絕較新格式，並測試升級與降級
-- [ ] 3.3 以 OS 金鑰儲存區實作祕密儲存，加上 Linux 需同意的 0600 檔案備援；三平台測試
+- [x] 3.3 以 OS 金鑰儲存區實作祕密儲存，加上 Linux 需同意的 0600 檔案備援；三平台測試
 - [x] 3.4 實作保留期限清理與刪除紀錄
 
 ## 4. LINE channel
