@@ -76,8 +76,10 @@ claude -p --output-format stream-json --verbose
 - Prompt 走 stdin：不會出現在 process 列表，也避開 Windows `.cmd` 的引號問題
 - 以絕對路徑直接啟動，不經 shell
 - `--mcp-config` 為附加設定，不使用 `--strict-mcp-config`，以保留使用者的 MCP
+- 設定 `MCP_CONNECTION_NONBLOCKING=0` 與 `MCP_CONNECT_TIMEOUT_MS=15000`。Connectors 預設在背景載入，實測 6 次只有 2 次在第一回合可用；設定後 6 次皆可用，啟動約增加 1.4 秒（見 [實測紀錄](../../../spikes/claude-cli/RESULTS.md)）
 - 不使用 `--bare`，否則使用者的 MCP 與訂閱登入都會失效
 - 以 process group（Unix）與 Job Object（Windows）終止整個 process tree
+- 只移除從父程序繼承的 session 變數（例如 `CLAUDECODE`、`CLAUDE_CODE_SESSION_ID`、`CLAUDE_CODE_ENTRYPOINT`）；不可移除整個 `CLAUDE_CODE_*`，其中包含使用者的 provider 與登入設定
 - 收到 init 事件後才保存 session ID，避免延續不存在的 session
 
 替代方案：
@@ -139,7 +141,7 @@ cloudflared 版本與各平台 SHA-256 編譯進執行檔，隨 broker 發佈更
 
 ## Risks / Trade-offs
 
-- **[Prompt injection：agent 讀到的網頁或郵件誘導它執行操作]** → 權限預設詢問、不提供全部略過、核准畫面顯示實際輸入。使用者既有的 allow 規則仍會放行，console 需明確說明
+- **[Prompt injection：agent 讀到的網頁或郵件誘導它執行操作]** → 權限預設詢問、不提供全部略過、核准畫面顯示實際輸入。使用者既有的 allow 規則與 `PermissionRequest` hook 仍可能直接放行，console 需明確說明
 - **[LINE 帳號被盜等於電腦被操作]** → 權限核准只能降低影響，因為核准也在同一個 LINE 帳號。Console 可立即解除配對；後續評估高風險操作需本機確認
 - **[Agent 以同一使用者身分執行，經核准的 shell 指令可存取 broker 資料]** → 列為非目標並寫入安全文件；祕密存放於 OS 金鑰儲存區以減少意外外洩
 - **[`-p` 未來預設為 `--bare`]** → 啟動時偵測 MCP 與登入是否可用，CI 每日以最新 CLI 執行相容性測試；目前文件未見反向旗標，屬待追蹤風險

@@ -50,7 +50,7 @@
 - **THEN** 該次 tool call 不會執行
 
 ### Requirement: 不沿用略過權限的模式
-系統 SHALL 在每次執行時明確指定需要詢問權限的模式，MUST NOT 沿用使用者 CLI 設定中略過權限檢查的預設模式。MVP MUST NOT 提供略過所有權限檢查的選項。使用者既有的 allow 與 deny 規則仍然有效，console MUST 說明此行為。
+系統 SHALL 在每次執行時明確指定需要詢問權限的模式，MUST NOT 沿用使用者 CLI 設定中略過權限檢查的預設模式。MVP MUST NOT 提供略過所有權限檢查的選項。使用者既有的 allow 與 deny 規則及 hooks 仍然有效，console MUST 說明此行為。
 
 #### Scenario: 使用者的 CLI 預設略過權限
 - **WHEN** 使用者的 `claude` 設定預設為 `bypassPermissions`

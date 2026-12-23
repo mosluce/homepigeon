@@ -1,10 +1,10 @@
 ## 1. 先驗證關鍵假設
 
 - [ ] 1.1 寄出 `docs/compliance.md` 的詢問信，並將 Anthropic 的書面答覆記錄於該文件（公開 beta 的前置條件，不阻擋開發）
-- [ ] 1.2 在三個平台以真實 `claude` 驗證：stdin prompt、`--session-id` 與 `--resume`、保留使用者 MCP、`--permission-prompt-tool` 等待 10 分鐘後仍可允許；記錄最低版本
-- [ ] 1.3 驗證使用者設定為 `bypassPermissions` 時，`--permission-mode manual` 會覆寫它，且未預先允許的操作會觸發請求
+- [ ] 1.2 在三個平台以真實 `claude` 驗證：stdin prompt、`--session-id` 與 `--resume`、保留使用者 MCP、`--permission-prompt-tool` 等待 10 分鐘後仍可允許；記錄最低版本（macOS 已通過，見 `spikes/claude-cli/RESULTS.md`；尚缺 Windows、Linux 與最低版本）
+- [x] 1.3 驗證使用者設定為 `bypassPermissions` 時，`--permission-mode manual` 會覆寫它，且未預先允許的操作會觸發請求
 - [ ] 1.4 以測試 OA 驗證：50 秒時 reply、postback 取得新 token、loading 延續；記錄 token 實際時效
-- [ ] 1.5 量測 `claude -p` 冷啟動到第一個輸出的時間；若中位數超過 10 秒，重新評估 design 決策 3
+- [x] 1.5 量測 `claude -p` 冷啟動到第一個輸出的時間；若中位數超過 10 秒，重新評估 design 決策 3
 
 ## 2. 專案骨架
 
@@ -39,10 +39,11 @@
 
 - [ ] 6.1 實作 `claude` 偵測、版本檢查、手動路徑與登入狀態錯誤（含 Windows 的 `.exe` 與 `.cmd`）
 - [ ] 6.2 實作子程序執行與 stream-json 解析，以 fake CLI 測試分段輸出、未知事件與異常結束
-- [ ] 6.3 測試特殊字元的 prompt 在三平台都原樣送達
-- [ ] 6.4 實作 process tree 終止，三平台測試孫程序也會結束
-- [ ] 6.5 實作 session 延續、`/new` 與 session 遺失處理
-- [ ] 6.6 實作依序佇列、`/stop`、`/status`、執行時限與中斷標記
+- [ ] 6.3 實作連接器就緒等待與未連線、需授權狀態的紀錄
+- [ ] 6.4 測試特殊字元的 prompt 在三平台都原樣送達
+- [ ] 6.5 實作 process tree 終止，三平台測試孫程序也會結束
+- [ ] 6.6 實作 session 延續、`/new` 與 session 遺失處理
+- [ ] 6.7 實作依序佇列、`/stop`、`/status`、執行時限與中斷標記
 
 ## 7. 送達
 

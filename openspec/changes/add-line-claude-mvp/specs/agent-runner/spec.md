@@ -33,6 +33,21 @@
 - **WHEN** 訊息包含引號、`&`、`$()`、`%PATH%` 或換行
 - **THEN** 三個平台上的 agent 都收到相同的原始文字，且沒有任何部分被 shell 執行
 
+### Requirement: 連接器就緒後才開始
+系統 SHALL 在 agent 開始第一回合前，等待使用者的 MCP server 與 claude.ai connectors 完成連線，等待上限預設為 15 秒。到達上限仍未連線的項目 MUST 記錄於該次執行紀錄，且 MUST NOT 阻止執行。
+
+#### Scenario: 連接器正常
+- **WHEN** 使用者的 CLI 已連結 Gmail 等 claude.ai connector，並從 LINE 要求使用它
+- **THEN** agent 在第一回合即可使用該 connector
+
+#### Scenario: 連接器逾時
+- **WHEN** 某個 MCP server 在等待上限內沒有完成連線
+- **THEN** 執行照常開始，console 的執行紀錄列出該 server 尚未連線
+
+#### Scenario: 連接器需要授權
+- **WHEN** 某個 connector 的狀態為需要授權
+- **THEN** 執行照常開始，console 顯示該 connector 需由使用者在 Claude 重新授權
+
 ### Requirement: 明確指定工作目錄
 系統 SHALL 要求擁有者在 console 明確選擇工作目錄，並 MUST 在確認前說明該目錄中的 hooks 與 MCP 設定會被執行。未選定前 MUST NOT 執行 agent。
 
