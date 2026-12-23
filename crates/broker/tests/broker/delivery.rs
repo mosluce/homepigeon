@@ -79,6 +79,17 @@ impl Fixture {
             .clone()
     }
 
+    /// Waits until this many of the planned failures are still to come.
+    pub async fn failed_down_to(&self, left: usize) {
+        let since = Instant::now();
+        while self.channel.failures_left() != left {
+            assert!(since.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // The outcome of the last one is recorded.
+        self.settled("sending", 0).await;
+    }
+
     pub async fn settled(&self, state: &str, number: i64) {
         let since = Instant::now();
         let query = format!("SELECT count(*) FROM outbox WHERE state = '{state}'");
@@ -151,8 +162,8 @@ async fn the_owner_is_told_to_wait_only_once_for_several_messages() {
     f.say("b").await;
     // Uses the first handle, and keeps the second for a result.
     f.sees(&["已排隊"]).await;
-    f.sees(&["已排隊"]).await;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    f.sees(&["已排隊", "處理中"]).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
     f.sees(&["已排隊", "處理中"]).await;
     f.agent.release.notify_one();
     f.settled("pending", 2).await;
@@ -190,9 +201,9 @@ async fn an_expired_handle_loses_nothing() {
     ] {
         f.channel.fail_next(error);
     }
-    for text in ["a", "/status", "/status"] {
+    for (text, left) in [("a", 2), ("/status", 1), ("/status", 0)] {
         f.say(text).await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        f.failed_down_to(left).await;
     }
     f.sees(&[]).await;
     f.say("/status").await;
@@ -209,7 +220,7 @@ async fn an_unclear_outcome_is_mentioned_the_next_time() {
     // Being refused after that does not make it certain.
     f.channel.fail_next(SendError::HandleRejected);
     f.say("/stop").await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    f.failed_down_to(0).await;
     f.settled("uncertain", 1).await;
     f.say("/stop").await;
     let again = format!("(maybe twice) echo a [{MORE}]");
@@ -236,11 +247,11 @@ async fn a_message_that_is_never_accepted_does_not_block_others() {
         f.channel.fail_next(SendError::Rejected("bad".into()));
     }
     f.say("bad").await;
-    f.settled("pending", 1).await;
-    for _ in 0..2 {
+    f.failed_down_to(2).await;
+    for left in [1, 0] {
         f.send("me", InboundBody::Action(Sensitive::new("show".into())))
             .await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        f.failed_down_to(left).await;
     }
     f.say("good").await;
     f.sees(&[&format!("echo good [{MORE}]")]).await;
@@ -328,8 +339,8 @@ async fn a_used_up_quota_is_noted_and_the_result_kept() {
     f.sees(&["處理中"]).await;
     f.channel.fail_next(SendError::QuotaExceeded);
     f.agent.release.notify_one();
+    f.failed_down_to(0).await;
     f.settled("pending", 1).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(setting().unwrap().parse::<u64>().unwrap() > 0);
     assert_eq!(f.pushes(), 0);
     f.tap().await;

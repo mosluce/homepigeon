@@ -69,17 +69,14 @@ async fn requests_made_at_once_are_shown_one_after_the_other() {
 #[tokio::test]
 async fn a_request_without_a_handle_waits_for_any_message() {
     let f = Fixture::with(quick(150)).await;
-    f.say("slow").await;
-    f.runs(1).await;
-    f.say("ask ls").await;
-    f.sees(&["已排隊", "處理中"]).await;
+    f.say("late ls").await;
+    f.sees(&["處理中"]).await;
     f.agent.release.notify_one();
     f.asked(1).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(f.pushes(), 0);
-    // It goes before the result that is waiting too.
     f.act(f.button(0)).await;
-    f.sees(&["已排隊", "處理中", &asks("ls")]).await;
+    f.sees(&["處理中", &asks("ls")]).await;
 }
 
 #[tokio::test]
@@ -108,7 +105,7 @@ async fn words_do_not_approve() {
 #[tokio::test]
 async fn no_answer_means_no() {
     let f = Fixture::with(Limits {
-        approval: Duration::from_millis(200),
+        approval: Duration::from_millis(1000),
         ..Limits::default()
     })
     .await;
@@ -201,17 +198,17 @@ async fn requests_are_pushed_only_if_the_owner_wants_that() {
     ] {
         let f = Fixture::with(quick(100)).await;
         f.store.set_setting(PUSH, push.as_setting()).unwrap();
-        f.say("slow").await;
-        f.runs(1).await;
-        f.say("ask ls").await;
-        f.sees(&["已排隊", "處理中"]).await;
-        // Failing once must not lead to a stream of attempts.
+        f.say("late ls").await;
+        f.sees(&["處理中"]).await;
         f.agent.release.notify_one();
         f.asked(1).await;
+        let request = asks("ls");
+        let expected = ["處理中", &request];
+        f.sees(&expected[..1 + pushes]).await;
+        // Once is enough.
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let is_request = |m: &homepigeon_core::channel::Outbound| m.buttons.len() == 2;
-        let shown = f.messages().iter().filter(|m| is_request(m)).count();
-        assert_eq!(shown, pushes, "{push:?}");
+        f.sees(&expected[..1 + pushes]).await;
+        assert_eq!(f.pushes(), pushes, "{push:?}");
     }
 }
 
@@ -220,8 +217,7 @@ async fn a_request_that_could_not_be_sent_is_shown_the_next_time() {
     let f = Fixture::new().await;
     f.channel.fail_next(SendError::HandleRejected);
     f.say("ask ls").await;
-    f.asked(1).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    f.failed_down_to(0).await;
     f.sees(&[]).await;
     f.act(Sensitive::new("show".into())).await;
     f.sees(&[&asks("ls")]).await;

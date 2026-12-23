@@ -73,6 +73,17 @@ impl Agent for ScriptedAgent {
             // Finishes in spite of being cancelled.
             "stubborn" => cancel.cancelled().await,
             "panic" => panic!("on purpose"),
+            // Asks only when it is told to.
+            _ if prompt.starts_with("late ") => {
+                self.release.notified().await;
+                let what = prompt.replace("late ", "");
+                let request = ApprovalRequest {
+                    id: ApprovalId::new(format!("{number}-{what}")),
+                    tool: "Bash".into(),
+                    input: Sensitive::new(format!(r#"{{"command":"{what}"}}"#)),
+                };
+                host.decide(request).await;
+            }
             // Asks for as many things at once as there are words after it.
             _ if prompt.starts_with("ask ") => {
                 let ask = |what: &str| {
@@ -88,7 +99,7 @@ impl Agent for ScriptedAgent {
                     Some(second) => {
                         let later = async {
                             // Lets the first one be stored first.
-                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            tokio::time::sleep(Duration::from_millis(500)).await;
                             ask(second).await
                         };
                         let (first, second) = tokio::join!(first, later);

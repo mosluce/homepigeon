@@ -57,6 +57,11 @@ impl FakeChannel {
         self.failures.lock().unwrap().push_back(error);
     }
 
+    /// How many of them have not happened yet.
+    pub fn failures_left(&self) -> usize {
+        self.failures.lock().unwrap().len()
+    }
+
     pub fn sent(&self) -> Vec<Sent> {
         self.sent.lock().unwrap().clone()
     }
