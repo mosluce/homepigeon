@@ -74,6 +74,8 @@ pub struct Button {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outbound {
+    /// A short remark by the broker, shown apart from the text.
+    pub note: Option<String>,
     pub text: Sensitive<String>,
     pub buttons: Vec<Button>,
 }
@@ -120,7 +122,8 @@ pub trait Channel: Send + Sync {
     ) -> Result<(), ChannelError>;
 
     /// Converts an agent's Markdown reply to this channel's plain text and
-    /// splits it into parts that each fit one [`Outbound`] with buttons.
+    /// splits it into parts that each fit one [`Outbound`] with a note and
+    /// buttons.
     fn paginate(&self, markdown: &str) -> Vec<String>;
 
     /// Answers an event. Does not count towards a message quota.

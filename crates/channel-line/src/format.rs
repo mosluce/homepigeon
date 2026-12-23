@@ -14,11 +14,11 @@ pub fn units(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-/// Pages leave room for one message with buttons.
+/// Pages leave room for a note and for a message with buttons.
 pub fn paginate(markdown: &str) -> Vec<String> {
     let text = to_plain_text(markdown);
     split(&text, MAX_TEXT)
-        .chunks(MAX_MESSAGES - 1)
+        .chunks(MAX_MESSAGES - 2)
         .map(|parts| parts.concat().trim_end().to_string())
         .filter(|page| !page.trim().is_empty())
         .collect()

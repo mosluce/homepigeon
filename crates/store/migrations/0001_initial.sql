@@ -76,6 +76,10 @@ CREATE TABLE outbox (
     body         TEXT,
     state        TEXT NOT NULL DEFAULT 'pending'
                      CHECK (state IN ('pending', 'sending', 'uncertain', 'delivered')),
+    -- Long messages are delivered in parts, one for each reply.
+    next_page    INTEGER NOT NULL DEFAULT 0,
+    -- How often the channel definitely refused it.
+    rejections   INTEGER NOT NULL DEFAULT 0,
     created_at   INTEGER NOT NULL,
     delivered_at INTEGER,
     CHECK ((delivered_at IS NULL) = (state <> 'delivered'))

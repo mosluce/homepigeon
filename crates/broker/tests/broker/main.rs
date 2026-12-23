@@ -1,3 +1,5 @@
+mod delivery;
+
 use std::{
     collections::VecDeque,
     path::Path,
@@ -14,9 +16,10 @@ use homepigeon_core::{
         SenderId,
     },
     sensitive::Sensitive,
+    testing::FakeChannel,
 };
 use homepigeon_store::{Gatekeeper, Store};
-use tokio::task::JoinHandle;
+use tokio::{sync::Notify, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 /// Echoes, unless the prompt asks for something else.
@@ -25,6 +28,7 @@ struct ScriptedAgent {
     /// Prompt, resumed session and directory of every run.
     seen: Mutex<Vec<(String, Option<String>, String)>>,
     ended: Mutex<VecDeque<String>>,
+    release: Notify,
 }
 
 #[async_trait]
@@ -60,6 +64,7 @@ impl Agent for ScriptedAgent {
                 self.ended.lock().unwrap().push_back(prompt);
                 return Err(AgentError::Cancelled);
             }
+            "slow" => self.release.notified().await,
             // Finishes in spite of being cancelled.
             "stubborn" => cancel.cancelled().await,
             "panic" => panic!("on purpose"),
@@ -82,6 +87,7 @@ struct Fixture {
     store: Arc<Store>,
     gatekeeper: Gatekeeper,
     agent: Arc<ScriptedAgent>,
+    channel: Arc<FakeChannel>,
     limits: Limits,
     running: Option<(CancellationToken, JoinHandle<()>)>,
     events: Mutex<u32>,
@@ -101,6 +107,7 @@ impl Fixture {
             dir,
             store,
             agent: Arc::default(),
+            channel: Arc::new(FakeChannel::new("line")),
             limits,
             running: None,
             events: Mutex::default(),
@@ -123,6 +130,7 @@ impl Fixture {
             self.store.clone(),
             self.gatekeeper.clone(),
             self.agent.clone(),
+            vec![self.channel.clone()],
             self.limits,
         );
         let token = shutdown.clone();
@@ -141,8 +149,22 @@ impl Fixture {
 
     async fn pair(&self, user: &str) {
         let code = self.gatekeeper.start_pairing(true).unwrap();
+        let paired = || {
+            self.messages()
+                .iter()
+                .filter(|m| m.text.expose() == "paired")
+                .count()
+        };
+        let before = paired();
         self.say_as(user, code.expose()).await;
-        self.expect(&["paired"]).await;
+        let since = Instant::now();
+        while paired() == before {
+            assert!(since.elapsed() < Duration::from_secs(5), "not paired");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        self.sql()
+            .execute("DELETE FROM outbox WHERE body = 'paired'", [])
+            .unwrap();
     }
 
     async fn say(&self, text: &str) {
@@ -167,7 +189,7 @@ impl Fixture {
             chat: ChatId::new(user),
             chat_kind: ChatKind::Direct,
             occurred_at: SystemTime::now(),
-            reply: Some(ReplyHandle::new("token")),
+            reply: Some(ReplyHandle::new(format!("token {number}"))),
             body,
         };
         self.gatekeeper.accept(vec![event]).await.unwrap();

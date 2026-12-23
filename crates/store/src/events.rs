@@ -19,6 +19,7 @@ pub struct StoredEvent {
     pub sender: SenderId,
     pub chat: ChatId,
     pub occurred_at: SystemTime,
+    pub received_at: SystemTime,
     pub reply: Option<ReplyHandle>,
     pub body: InboundBody,
 }
@@ -40,7 +41,7 @@ impl Store {
             .connection()
             .query_row(
                 "SELECT id, event_id, channel_id, sender_id, chat_id, occurred_at,
-                        reply_token, kind, body
+                        reply_token, kind, body, received_at
                  FROM events WHERE processed_at IS NULL ORDER BY id LIMIT 1",
                 [],
                 |row| {
@@ -52,8 +53,8 @@ impl Store {
                         channel: ChannelId::new(row.get::<_, String>(2)?),
                         sender: SenderId::new(row.get::<_, String>(3)?),
                         chat: ChatId::new(row.get::<_, String>(4)?),
-                        occurred_at: UNIX_EPOCH
-                            + Duration::from_millis(row.get::<_, i64>(5)?.try_into().unwrap_or(0)),
+                        occurred_at: from_millis(row.get(5)?),
+                        received_at: from_millis(row.get(9)?),
                         reply: row.get::<_, Option<String>>(6)?.map(ReplyHandle::new),
                         body: match kind.as_str() {
                             "text" => InboundBody::Text(body),
@@ -144,6 +145,13 @@ impl Store {
             "UPDATE events SET processed_at = ?1 WHERE processed_at IS NULL AND occurred_at < ?2",
             params![now, before],
         )?;
+        // Its place in the queue does not matter any more.
+        transaction.execute(
+            "DELETE FROM outbox WHERE state = 'pending' AND run_id IN
+                 (SELECT id FROM runs WHERE state = 'queued'
+                  AND event_id IN (SELECT id FROM events WHERE occurred_at < ?1))",
+            [before],
+        )?;
         const WAITING: &str = "state = 'queued'
              AND event_id IN (SELECT id FROM events WHERE occurred_at < ?2)";
         transaction.execute(
@@ -162,7 +170,11 @@ impl Store {
     }
 }
 
-fn mark_handled(connection: &Connection, event: i64) -> rusqlite::Result<bool> {
+fn from_millis(time: i64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(time.try_into().unwrap_or(0))
+}
+
+pub(crate) fn mark_handled(connection: &Connection, event: i64) -> rusqlite::Result<bool> {
     let marked = connection.execute(
         "UPDATE events SET processed_at = ?2 WHERE id = ?1 AND processed_at IS NULL",
         params![event, unix_millis(SystemTime::now())],

@@ -89,8 +89,9 @@ impl Channel for FakeChannel {
         Ok(())
     }
 
+    /// Form feeds separate the pages.
     fn paginate(&self, markdown: &str) -> Vec<String> {
-        vec![markdown.to_string()]
+        markdown.split('\u{c}').map(str::to_string).collect()
     }
 
     async fn reply(&self, handle: ReplyHandle, message: &Outbound) -> Result<(), SendError> {

@@ -23,7 +23,7 @@ cargo deny check
 |---|---|
 | `core` | 領域型別，`Channel` / `Agent` / `Tunnel` traits，測試用 fake |
 | `store` | SQLite、升級與備份、保留期限、祕密儲存 |
-| `broker` | 排隊與執行 agent，處理 `/new`、`/stop`、`/status`、時限與中斷 |
+| `broker` | 排隊與執行 agent，把結果送達擁有者，處理 `/new`、`/stop`、`/status`、時限與中斷 |
 | `channel-line` | LINE webhook、Messaging API、Markdown 轉純文字與切分 |
 | `agent-claude` | 尋找並執行 Claude Code、解析輸出、終止 process tree |
 | `tunnel` | cloudflared 與自備 URL（未實作） |

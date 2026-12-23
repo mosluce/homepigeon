@@ -38,6 +38,7 @@ fn secret(value: &str) -> Sensitive<String> {
 
 fn text(value: &str) -> Outbound {
     Outbound {
+        note: None,
         text: secret(value),
         buttons: vec![],
     }

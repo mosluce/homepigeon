@@ -5,6 +5,7 @@
 mod events;
 mod history;
 mod migrate;
+mod outbox;
 mod owner;
 mod runs;
 pub mod secrets;
@@ -19,6 +20,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 pub use events::{Queueing, StoredEvent};
 pub use history::{Cleaned, Retention};
+pub use outbox::{Claimed, Delivery};
 pub use owner::{Gatekeeper, Owner, PAIRED_ACTION, PairingStatus, StartPairingError};
 pub use runs::{RunEnd, SavedSession, StartedRun, Workload};
 

@@ -3,6 +3,7 @@
 //! Every answer goes to the outbox, so none is lost if it cannot be delivered
 //! right away.
 
+mod delivery;
 mod text;
 
 use std::{
@@ -14,13 +15,16 @@ use std::{
 use async_trait::async_trait;
 use homepigeon_core::{
     agent::{Agent, ApprovalRequest, Decision, RunHost, RunRequest, SessionId, ToolServer},
-    channel::InboundBody,
+    channel::{Channel, InboundBody},
 };
 use homepigeon_store::{
     Gatekeeper, Owner, Queueing, RunEnd, SavedSession, StartedRun, Store, StoreError, StoredEvent,
 };
-use tokio::sync::{Mutex, Notify, watch};
+use tokio::sync::{Mutex, Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
+
+use crate::delivery::Ticket;
+pub use crate::delivery::{PUSH, PUSH_QUOTA_EXHAUSTED, Push};
 
 /// The setting that holds the directory the agent works in. There is no
 /// default, because the agent runs the hooks and tool servers configured there.
@@ -34,6 +38,9 @@ pub struct Limits {
     pub queue: u32,
     /// Messages older than this at startup are not run any more.
     pub waiting: Duration,
+    /// How long after a message arrived its reply handle is held back for the
+    /// result. LINE asks to use it within a minute.
+    pub reply: Duration,
 }
 
 impl Default for Limits {
@@ -42,6 +49,7 @@ impl Default for Limits {
             run: Duration::from_secs(30 * 60),
             queue: 10,
             waiting: Duration::from_secs(10 * 60),
+            reply: Duration::from_secs(50),
         }
     }
 }
@@ -50,10 +58,13 @@ pub struct Broker {
     store: Arc<Store>,
     gatekeeper: Gatekeeper,
     agent: Arc<dyn Agent>,
+    channels: Vec<Arc<dyn Channel>>,
     limits: Limits,
     /// Locked while a run is being started, so `/stop` cannot miss it.
     current: Mutex<Option<Current>>,
     queued: Notify,
+    /// There may be something new in the outbox.
+    outbox: Notify,
 }
 
 struct Current {
@@ -75,15 +86,18 @@ impl Broker {
         store: Arc<Store>,
         gatekeeper: Gatekeeper,
         agent: Arc<dyn Agent>,
+        channels: Vec<Arc<dyn Channel>>,
         limits: Limits,
     ) -> Self {
         Self {
             store,
             gatekeeper,
             agent,
+            channels,
             limits,
             current: Mutex::default(),
             queued: Notify::new(),
+            outbox: Notify::new(),
         }
     }
 
@@ -91,18 +105,34 @@ impl Broker {
     /// if the store does not work at the start.
     pub async fn run(&self, shutdown: CancellationToken) -> Result<(), StoreError> {
         let waiting = self.limits.waiting;
-        let (interrupted, expired) = self
+        let (uncertain, interrupted, expired) = self
             .db(move |store| {
                 Ok((
+                    store.release_claims()?,
                     store.interrupt_running(text::INTERRUPTED)?,
                     store.expire_waiting(SystemTime::now(), waiting, text::EXPIRED)?,
                 ))
             })
             .await?;
-        if interrupted + expired > 0 {
-            tracing::info!(interrupted, expired, "unfinished work was given up");
+        if uncertain + interrupted + expired > 0 {
+            tracing::info!(
+                uncertain,
+                interrupted,
+                expired,
+                "unfinished work was given up"
+            );
         }
-        tokio::join!(self.handle_events(&shutdown), self.work(&shutdown));
+        let (tickets, receiver) = mpsc::unbounded_channel();
+        let done = CancellationToken::new();
+        tokio::join!(
+            self.handle_events(&tickets, &shutdown),
+            async {
+                self.work(&shutdown).await;
+                // Only now, so that the last message can still go out.
+                done.cancel();
+            },
+            self.deliver(receiver, &done),
+        );
         Ok(())
     }
 
@@ -116,10 +146,23 @@ impl Broker {
             .expect("the store does not panic")
     }
 
-    async fn handle_events(&self, shutdown: &CancellationToken) {
+    async fn handle_events(
+        &self,
+        tickets: &mpsc::UnboundedSender<Ticket>,
+        shutdown: &CancellationToken,
+    ) {
         while !shutdown.is_cancelled() {
             let handled = match self.db(Store::next_event).await {
-                Ok(Some(event)) => self.handle(event).await,
+                Ok(Some(mut event)) => {
+                    // Passed on only after the event is marked as handled, so
+                    // a restart cannot use the same handle again.
+                    let ticket = self.ticket(&mut event);
+                    self.handle(event).await.map(|()| {
+                        if let Some(ticket) = ticket {
+                            let _ = tickets.send(ticket);
+                        }
+                    })
+                }
                 Ok(None) => {
                     tokio::select! {
                         () = self.gatekeeper.event_stored() => {}
@@ -174,9 +217,14 @@ impl Broker {
                     }
                 }
             },
-            InboundBody::Action(_) => {
-                self.db(move |store| store.finish_event(id)).await?;
-                return Ok(());
+            InboundBody::Action(action) => {
+                return match delivery::parse_show(action.expose()) {
+                    Some(run) => {
+                        self.db(move |store| store.show_again(id, run, text::NOTHING_TO_SHOW))
+                            .await
+                    }
+                    None => self.db(move |store| store.finish_event(id)).await.map(drop),
+                };
             }
             InboundBody::Unsupported => text::TEXT_ONLY.into(),
         };
@@ -242,6 +290,7 @@ impl Broker {
             break;
         }
         *self.current.lock().await = None;
+        self.outbox.notify_one();
     }
 
     async fn execute(

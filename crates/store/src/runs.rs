@@ -46,6 +46,8 @@ pub enum RunEnd {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Workload {
     pub queued: u32,
+    /// The latest run that is queued or running.
+    pub unfinished: Option<i64>,
     /// Permission requests that wait for the owner.
     pub approvals: u32,
 }
@@ -88,6 +90,11 @@ impl Store {
             transaction.execute(
                 "UPDATE runs SET state = 'running', started_at = ?2 WHERE id = ?1",
                 params![run.id, unix_millis(SystemTime::now())],
+            )?;
+            // It need not be told any more that it is waiting.
+            transaction.execute(
+                "DELETE FROM outbox WHERE run_id = ?1 AND state = 'pending'",
+                [run.id],
             )?;
         }
         transaction.commit()?;
@@ -195,12 +202,14 @@ impl Store {
     pub fn workload(&self) -> Result<Workload> {
         Ok(self.connection().query_row(
             "SELECT (SELECT count(*) FROM runs WHERE state = 'queued'),
-                    (SELECT count(*) FROM approvals WHERE state = 'pending')",
+                    (SELECT count(*) FROM approvals WHERE state = 'pending'),
+                    (SELECT max(id) FROM runs WHERE state IN ('queued', 'running'))",
             [],
             |row| {
                 Ok(Workload {
                     queued: row.get(0)?,
                     approvals: row.get(1)?,
+                    unfinished: row.get(2)?,
                 })
             },
         )?)

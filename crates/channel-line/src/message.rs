@@ -16,6 +16,8 @@ const BUTTONS_CAPTION: &str = "請選擇：";
 /// Fails rather than dropping part of a message.
 pub fn render(message: &Outbound) -> Result<Vec<Value>, SendError> {
     let text = message.text.expose().trim_end();
+    let plain = |text: &str| json!({ "type": "text", "text": text });
+    let mut messages: Vec<_> = message.note.iter().map(|note| plain(note)).collect();
     let template = |caption: &str| {
         let actions: Vec<_> = message
             .buttons
@@ -60,14 +62,15 @@ pub fn render(message: &Outbound) -> Result<Vec<Value>, SendError> {
     }
 
     if !message.buttons.is_empty() && units(text) <= MAX_BUTTON_TEXT {
-        return Ok(vec![template(text)]);
+        messages.push(template(text));
+        return Ok(messages);
     }
-    let mut messages: Vec<_> = split(text, MAX_TEXT)
+    let parts = split(text, MAX_TEXT)
         .into_iter()
         .map(str::trim_end)
         .filter(|part| !part.trim().is_empty())
-        .map(|part| json!({ "type": "text", "text": part }))
-        .collect();
+        .map(plain);
+    messages.extend(parts);
     if !message.buttons.is_empty() {
         messages.push(template(BUTTONS_CAPTION));
     }
@@ -86,6 +89,7 @@ mod tests {
 
     fn outbound(text: &str, labels: &[&str]) -> Outbound {
         Outbound {
+            note: None,
             text: Sensitive::new(text.into()),
             buttons: labels
                 .iter()
@@ -123,7 +127,10 @@ mod tests {
         let pages = paginate(&long);
         assert!(pages.len() > 2);
         for page in pages {
-            let messages = render(&outbound(&page, &["繼續"])).unwrap();
+            let mut message = outbound(&page, &["繼續"]);
+            message.note = Some("note".into());
+            let messages = render(&message).unwrap();
+            assert_eq!(messages[0]["text"], "note");
             assert!(messages.len() <= MAX_MESSAGES);
             assert_eq!(messages.last().unwrap()["type"], "template");
         }

@@ -54,6 +54,7 @@ fn domain_objects_are_redacted_at_every_level() {
             tracing::info!(?inbound);
         }
         let outbound = Outbound {
+            note: None,
             text: private(),
             buttons: vec![Button {
                 label: "Allow".into(),

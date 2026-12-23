@@ -212,7 +212,7 @@ fn add_run(store: &Store, n: i64, state: &str, at: i64, text: &str) {
         &format!(
             "INSERT INTO events VALUES ({n}, 'line', 'e{n}', 'u', 'u', 'text', '{text}', 'tok', {at}, {at}, {at});
              INSERT INTO runs VALUES ({n}, {n}, 'line', 'u', '{state}', 's', NULL, {at}, {at}, {finished});
-             INSERT INTO outbox VALUES ({n}, {n}, 'line', 'u', '{text}', 'delivered', {at}, {at});
+             INSERT INTO outbox VALUES ({n}, {n}, 'line', 'u', '{text}', 'delivered', 0, 0, {at}, {at});
              INSERT INTO approvals VALUES ('a{n}', {n}, 'Bash', '{text}', 'allowed', {at}, {at});"
         ),
     );
@@ -232,7 +232,7 @@ fn clean_up_removes_only_expired_data() {
         &store,
         &format!(
             "UPDATE outbox SET state = 'pending', delivered_at = NULL, created_at = {} WHERE id = 4;
-             INSERT INTO outbox VALUES (5, NULL, 'line', 'u', 'uncollected', 'pending', {}, NULL);
+             INSERT INTO outbox VALUES (5, NULL, 'line', 'u', 'uncollected', 'pending', 0, 0, {}, NULL);
              INSERT INTO events VALUES (6, 'line', 'e6', 'u', 'u', 'text', 'unprocessed', NULL, 0, 0, NULL);",
             ago(6),
             ago(8),

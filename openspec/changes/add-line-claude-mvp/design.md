@@ -54,7 +54,7 @@ Public 與 console 使用不同 port 和不同 router。tunnel 只指向前者�
 |---|---|
 | `core` | 領域型別、`Channel` / `Agent` / `Tunnel` traits、狀態機 |
 | `store` | SQLite、migrations、祕密儲存 |
-| `broker` | 處理事件、排隊與執行 agent、`/new`、`/stop`、`/status`、時限與中斷 |
+| `broker` | 處理事件、排隊與執行 agent、送達結果、`/new`、`/stop`、`/status`、時限與中斷 |
 | `channel-line` | 驗簽、LINE API、格式轉換 |
 | `agent-claude` | CLI 偵測、執行、輸出解析、approval MCP server |
 | `tunnel` | cloudflared 取得與監控、自備 URL |
@@ -129,6 +129,13 @@ Broker 執行檔兼作 stdio MCP server（隱藏子命令 `mcp-approval`），�
 - 送出狀態為 `pending → sending → delivered`。`sending` 期間中斷則視為不確定，重送時標示可能重複
 - Reply API 沒有 idempotency key，因此選擇可能重複，而不是可能遺失
 
+- 領取方式：每個 token 是一張待用的票，最早到期的先用。有話要說就立刻用掉；沒有則保留到時限，才換成「查看結果」按鈕。同時有多張票時，只有最後一張會送出處理中訊息
+- Token 只在事件標記為已處理後才交給送達流程，因此重新啟動也不會重複使用
+- 按鈕帶有工作的 ID。沒有其他待領結果時，再次點擊會重送該次結果，但只限同一個聊天內的內容
+- 長回覆以頁為單位領取，進度存在 outbox
+- 被 LINE 明確拒絕 3 次的訊息會讓其他訊息先送，避免一則送不出去的內容卡住後面全部
+- Push 只嘗試一次；失敗就留待領取。額度用盡的時間記錄在設定中，供 console 顯示
+
 替代方案是一直持有 token 直到完成再試，失敗才 push。這會少一次點擊，但結果是否免費取決於 LINE 未保證的時效；而預設關閉 push 時，使用者也不會知道執行仍在進行。
 
 ### 6. MVP 只允許一個擁有者
@@ -168,7 +175,7 @@ cloudflared 版本與各平台 SHA-256 編譯進執行檔，隨 broker 發佈更
 ### 10. LINE 訊息的呈現
 
 - 按鈕使用 buttons template，而非 quick reply：後者在下一則訊息出現後就會消失，長時間執行時會找不到「查看結果」
-- 每頁最多 4 則文字，保留第 5 則給按鈕
+- 每頁最多 3 則文字，其餘兩則保留給「可能重複」的說明與按鈕
 - LINE 以 UTF-16 code unit 計算長度，切分以 grapheme 為單位，優先切在換行與空白
 - 無法建立連線時自動重試，因為 LINE 確定沒收到。Reply 送出後結果不明時不重試；push 帶有 `X-Line-Retry-Key`，可安全重試一次
 - 事件在 LINE 端已是 standby 模式時忽略，由其他服務回應

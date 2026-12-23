@@ -55,6 +55,7 @@ fn request(resume: Option<SessionId>) -> RunRequest {
 
 fn message(text: &str) -> Outbound {
     Outbound {
+        note: None,
         text: Sensitive::new(text.into()),
         buttons: vec![],
     }
