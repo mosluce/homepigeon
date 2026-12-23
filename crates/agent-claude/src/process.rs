@@ -172,8 +172,10 @@ mod windows {
             self.0.stderr().take().expect("piped and taken once")
         }
 
+        /// Waits for the program only. The job's own `wait` would also wait
+        /// for everything the program left behind.
         pub async fn wait(&mut self) {
-            let _ = self.0.wait().await;
+            let _ = self.0.inner_mut().wait().await;
         }
 
         pub async fn stop(&mut self) {
