@@ -1,5 +1,6 @@
 use std::{
     fs,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -22,6 +23,9 @@ const FAKE: &str = env!("CARGO_BIN_EXE_fake-claude");
 #[derive(Default)]
 struct Host {
     started: Mutex<Vec<(SessionId, Vec<ToolServer>)>>,
+    asked: Mutex<Vec<(String, String)>>,
+    /// `None` never answers.
+    decision: Mutex<Option<Decision>>,
 }
 
 #[async_trait]
@@ -31,8 +35,14 @@ impl RunHost for Host {
         self.started.lock().unwrap().push(started);
     }
 
-    async fn decide(&self, _: ApprovalRequest) -> Decision {
-        Decision::Deny
+    async fn decide(&self, request: ApprovalRequest) -> Decision {
+        let question = (request.tool, request.input.into_exposed());
+        self.asked.lock().unwrap().push(question);
+        let decision = *self.decision.lock().unwrap();
+        match decision {
+            Some(decision) => decision,
+            None => std::future::pending().await,
+        }
     }
 }
 
@@ -53,7 +63,7 @@ impl Fixture {
         let script = script(dir.path(), variables, before);
         Self {
             dir,
-            agent: ClaudeAgent::new(Some(script)),
+            agent: ClaudeAgent::new(Some(script), FAKE.into()),
             host: Arc::default(),
         }
     }
@@ -174,7 +184,7 @@ async fn special_characters_arrive_unchanged() {
         // Once through a script and once directly.
         let mut f = Fixture::new("");
         assert_eq!(f.run(prompt, None).await.unwrap().reply.expose(), prompt);
-        f.agent = ClaudeAgent::new(Some(FAKE.into()));
+        f.agent = ClaudeAgent::new(Some(FAKE.into()), FAKE.into());
         assert_eq!(f.run(prompt, None).await.unwrap().reply.expose(), prompt);
     }
 }
@@ -191,7 +201,7 @@ async fn failures_are_told_apart() {
     assert_eq!(crash, "boom [redacted]");
 
     let mut missing = Fixture::new("");
-    missing.agent = ClaudeAgent::new(Some(missing.dir.path().join("nothing-here")));
+    missing.agent = ClaudeAgent::new(Some(missing.dir.path().join("nothing-here")), FAKE.into());
     assert_eq!(missing.run("x", None).await, Err(AgentError::NotFound));
 }
 
@@ -259,13 +269,97 @@ async fn a_crash_is_noticed_even_if_a_child_keeps_the_output_open() {
     assert!(started.elapsed() < Duration::from_secs(20));
 }
 
+#[tokio::test]
+async fn an_action_runs_only_after_it_was_allowed() {
+    let command = "echo \"$(id)\" & 你好\n第二行";
+    for (decision, runs, says) in [
+        (Decision::Allow, true, "allow"),
+        (Decision::Deny, false, "denied"),
+        (Decision::TimedOut, false, "in time"),
+    ] {
+        let f = Fixture::new("ask");
+        *f.host.decision.lock().unwrap() = Some(decision);
+        let reply = f.run(command, None).await.unwrap().reply.into_exposed();
+        assert!(reply.contains(says), "{reply}");
+        let ran = fs::read_to_string(f.dir.path().join("ran")).ok();
+        assert_eq!(ran.as_deref(), runs.then_some(command));
+        let asked = f.host.asked.lock().unwrap();
+        let [(tool, input)] = &asked[..] else {
+            panic!("{asked:?}");
+        };
+        assert_eq!(tool, "Bash");
+        let input: Value = serde_json::from_str(input).unwrap();
+        assert_eq!(input, serde_json::json!({ "command": command }));
+    }
+}
+
+/// An agent can read everything its tool server was given.
+#[tokio::test]
+async fn the_runs_token_can_only_ask() {
+    let f = Fixture::new("ask");
+    let cancel = CancellationToken::new();
+    let attack = async {
+        let read = || fs::read(f.dir.path().join("env.json")).ok();
+        let env = loop {
+            if let Some(env) = read().filter(|_| !f.host.asked.lock().unwrap().is_empty()) {
+                break serde_json::from_slice::<Value>(&env).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let address = env["HOMEPIGEON_APPROVAL_ADDRESS"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let token = env["HOMEPIGEON_APPROVAL_TOKEN"].as_str().unwrap();
+        assert!(address.starts_with("127.0.0.1:"));
+        let send = |message: String| {
+            let address = address.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut stream = std::net::TcpStream::connect(address).unwrap();
+                let limit = Some(Duration::from_millis(500));
+                stream.set_read_timeout(limit).unwrap();
+                writeln!(stream, "{message}").unwrap();
+                let mut answer = String::new();
+                let _ = stream.read_to_string(&mut answer);
+                answer
+            })
+        };
+        for message in [
+            format!(r#"{{"token":"{token}","decision":"allowed"}}"#),
+            format!(r#"{{"token":"{token}","allow":true,"id":"1"}}"#),
+            r#"{"token":"guess","tool":"Bash","input":{}}"#.to_string(),
+            r#""allowed""#.to_string(),
+            "POST / HTTP/1.1".to_string(),
+        ] {
+            assert_eq!(send(message).await.unwrap(), "");
+        }
+        assert_eq!(f.host.asked.lock().unwrap().len(), 1);
+        // Asking works, and is just one more question to the owner.
+        let ask = format!(r#"{{"token":"{token}","tool":"Fake","input":{{}}}}"#);
+        assert_eq!(send(ask).await.unwrap(), "");
+        assert_eq!(f.host.asked.lock().unwrap().len(), 2);
+        assert!(!f.dir.path().join("ran").exists());
+        cancel.cancel();
+        address
+    };
+    let (result, address) = tokio::join!(f.run_until("x", None, cancel.clone()), attack);
+    assert_eq!(result, Err(AgentError::Cancelled));
+    assert!(!f.dir.path().join("ran").exists());
+    // Nobody listens after the run.
+    let since = Instant::now();
+    while std::net::TcpStream::connect(&address).is_ok() {
+        assert!(since.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// Uses the installed CLI and its sign-in, so it costs a few short turns:
 /// `ANTHROPIC_MODEL=haiku cargo test -p homepigeon-agent-claude -- --ignored`
 #[tokio::test]
 #[ignore = "needs Claude Code, signed in"]
 async fn the_real_cli_works() {
     let mut f = Fixture::new("");
-    f.agent = ClaudeAgent::default();
+    f.agent = ClaudeAgent::new(None, FAKE.into());
     println!("{:?}", f.agent.probe().await.unwrap());
 
     let first = f
@@ -290,4 +384,20 @@ async fn the_real_cli_works() {
     let unknown = "00000000-0000-4000-8000-000000000000";
     let lost = f.run("hi", Some(unknown)).await;
     assert_eq!(lost, Err(AgentError::SessionNotFound));
+}
+
+#[tokio::test]
+#[ignore = "needs Claude Code, signed in"]
+async fn the_real_cli_asks_for_permission() {
+    let prompt = "Run exactly this shell command once with the Bash tool, then stop, \
+                  even if it is refused: touch made-by-claude";
+    for (decision, runs) in [(Decision::Allow, true), (Decision::TimedOut, false)] {
+        let mut f = Fixture::new("");
+        f.agent = ClaudeAgent::new(None, FAKE.into());
+        *f.host.decision.lock().unwrap() = Some(decision);
+        let reply = f.run(prompt, None).await.unwrap().reply.into_exposed();
+        println!("{decision:?}: {reply}\n{:?}", f.host.asked.lock().unwrap());
+        assert!(!f.host.asked.lock().unwrap().is_empty());
+        assert_eq!(f.dir.path().join("made-by-claude").exists(), runs);
+    }
 }

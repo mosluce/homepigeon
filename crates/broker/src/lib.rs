@@ -3,18 +3,24 @@
 //! Every answer goes to the outbox, so none is lost if it cannot be delivered
 //! right away.
 
+mod approval;
 mod delivery;
 mod text;
 
 use std::{
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant, SystemTime},
 };
 
 use async_trait::async_trait;
 use homepigeon_core::{
-    agent::{Agent, ApprovalRequest, Decision, RunHost, RunRequest, SessionId, ToolServer},
+    agent::{
+        Agent, ApprovalId, ApprovalRequest, Decision, RunHost, RunRequest, SessionId, ToolServer,
+    },
     channel::{Channel, InboundBody},
 };
 use homepigeon_store::{
@@ -41,6 +47,8 @@ pub struct Limits {
     /// How long after a message arrived its reply handle is held back for the
     /// result. LINE asks to use it within a minute.
     pub reply: Duration,
+    /// How long the owner has to answer a permission request.
+    pub approval: Duration,
 }
 
 impl Default for Limits {
@@ -50,6 +58,7 @@ impl Default for Limits {
             queue: 10,
             waiting: Duration::from_secs(10 * 60),
             reply: Duration::from_secs(50),
+            approval: Duration::from_secs(10 * 60),
         }
     }
 }
@@ -64,7 +73,9 @@ pub struct Broker {
     current: Mutex<Option<Current>>,
     queued: Notify,
     /// There may be something new in the outbox.
-    outbox: Notify,
+    outbox: Arc<Notify>,
+    /// Changes whenever a permission request was decided.
+    decided: watch::Sender<()>,
 }
 
 struct Current {
@@ -97,7 +108,8 @@ impl Broker {
             limits,
             current: Mutex::default(),
             queued: Notify::new(),
-            outbox: Notify::new(),
+            outbox: Arc::default(),
+            decided: watch::Sender::new(()),
         }
     }
 
@@ -134,6 +146,21 @@ impl Broker {
             self.deliver(receiver, &done),
         );
         Ok(())
+    }
+
+    /// Decides a permission request in the name of the owner, for the local
+    /// console. Returns `false` if it had already been decided.
+    pub async fn decide(&self, id: ApprovalId, allow: bool) -> Result<bool, StoreError> {
+        let decision = if allow {
+            Decision::Allow
+        } else {
+            Decision::Deny
+        };
+        let decided = self
+            .db(move |store| store.decide_approval(&id, decision))
+            .await?;
+        self.decided.send_replace(());
+        Ok(decided)
     }
 
     async fn db<T: Send + 'static>(
@@ -188,8 +215,9 @@ impl Broker {
                     match &*current {
                         // The run itself reports that it was stopped.
                         Some(run) => {
-                            if self.db(move |store| store.finish_event(id)).await? {
+                            if self.db(move |store| store.stop_requested(id)).await? {
                                 run.stop.cancel();
+                                self.decided.send_replace(());
                             }
                             return Ok(());
                         }
@@ -200,6 +228,11 @@ impl Broker {
                     let since = self.current.lock().await.as_ref().map(|run| run.since);
                     let work = self.db(Store::workload).await?;
                     text::status(since.map(|since| since.elapsed()), work)
+                }
+                // Only a button says which request is meant. The request is
+                // shown again, and the agent does not get to see this.
+                text::ALLOW | text::DENY if self.db(Store::workload).await?.approvals > 0 => {
+                    return self.db(move |store| store.finish_event(id)).await.map(drop);
                 }
                 // This includes `/new`, which must wait for earlier messages.
                 _ => {
@@ -218,6 +251,14 @@ impl Broker {
                 }
             },
             InboundBody::Action(action) => {
+                if let Some((request, decision)) = approval::parse_tap(action.expose()) {
+                    self.db(move |store| {
+                        store.tap_approval(id, &request, decision, text::REQUEST_GONE)
+                    })
+                    .await?;
+                    self.decided.send_replace(());
+                    return Ok(());
+                }
                 return match delivery::parse_show(action.expose()) {
                     Some(run) => {
                         self.db(move |store| store.show_again(id, run, text::NOTHING_TO_SHOW))
@@ -332,6 +373,10 @@ impl Broker {
             store: self.store.clone(),
             run: run.id,
             working_dir: working_dir.clone(),
+            limit: self.limits.approval,
+            outbox: self.outbox.clone(),
+            decided: self.decided.subscribe(),
+            unanswered: AtomicUsize::new(0),
         });
         let request = RunRequest {
             prompt: run.prompt,
@@ -341,7 +386,7 @@ impl Broker {
         let cancel = CancellationToken::new();
         // In a task of its own, so that a crash ends only this run.
         let mut task = tokio::spawn({
-            let (agent, cancel) = (self.agent.clone(), cancel.clone());
+            let (agent, cancel, host) = (self.agent.clone(), cancel.clone(), host.clone());
             async move { agent.run(request, host, cancel).await }
         });
         let time_limit = tokio::time::sleep(self.limits.run);
@@ -375,11 +420,15 @@ impl Broker {
                 } else {
                     reply
                 };
-                let reply = if moved {
+                let mut reply = if moved {
                     format!("{}\n\n{reply}", text::WORKING_DIR_CHANGED)
                 } else {
                     reply
                 };
+                let unanswered = host.unanswered.load(Ordering::Relaxed);
+                if unanswered > 0 {
+                    reply = format!("{reply}\n\n{}", text::unanswered(unanswered));
+                }
                 (RunEnd::Succeeded, reply)
             }
             (_, Some(StopReason::TimedOut)) => (RunEnd::Failed, text::timed_out(self.limits.run)),
@@ -412,6 +461,10 @@ struct Host {
     store: Arc<Store>,
     run: i64,
     working_dir: PathBuf,
+    limit: Duration,
+    outbox: Arc<Notify>,
+    decided: watch::Receiver<()>,
+    unanswered: AtomicUsize,
 }
 
 #[async_trait]
@@ -429,8 +482,23 @@ impl RunHost for Host {
         }
     }
 
-    /// Asking the owner is not possible yet.
-    async fn decide(&self, _: ApprovalRequest) -> Decision {
-        Decision::Deny
+    async fn decide(&self, request: ApprovalRequest) -> Decision {
+        let decision = approval::ask(
+            self.store.clone(),
+            self.run,
+            request,
+            self.limit,
+            &self.outbox,
+            self.decided.clone(),
+        )
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(%error, run = self.run, "the owner could not be asked");
+            Decision::Deny
+        });
+        if decision == Decision::TimedOut {
+            self.unanswered.fetch_add(1, Ordering::Relaxed);
+        }
+        decision
     }
 }

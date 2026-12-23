@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 # internal
+homepigeon-agent-claude = { path = "crates/agent-claude" }
 homepigeon-core = { path = "crates/core" }
 homepigeon-store = { path = "crates/store" }
 

@@ -22,7 +22,7 @@ fn shown(message: &Outbound) -> String {
     format!("{note}{}{buttons}", message.text.expose())
 }
 
-fn quick(reply: u64) -> Limits {
+pub fn quick(reply: u64) -> Limits {
     Limits {
         reply: Duration::from_millis(reply),
         ..Limits::default()
@@ -42,7 +42,7 @@ impl Fixture {
             .collect()
     }
 
-    fn pushes(&self) -> usize {
+    pub fn pushes(&self) -> usize {
         let sent = self.channel.sent();
         let push = |s: &&Sent| matches!(s, Sent::Push { .. });
         sent.iter().filter(push).count()
@@ -50,7 +50,7 @@ impl Fixture {
 
     /// Waits for messages after the one that confirmed the pairing. A text
     /// may be given by its start.
-    async fn sees(&self, expected: &[&str]) {
+    pub async fn sees(&self, expected: &[&str]) {
         let since = Instant::now();
         loop {
             let seen: Vec<_> = self.messages().iter().skip(1).map(shown).collect();
@@ -66,16 +66,20 @@ impl Fixture {
 
     /// Taps the button of the latest message that has one.
     async fn tap(&self) {
-        let button = self
-            .messages()
-            .iter()
-            .rev()
-            .find_map(|m| m.buttons.first().cloned())
-            .expect("there is no button");
-        self.send("me", InboundBody::Action(button.action)).await;
+        let action = self.button(0);
+        self.send("me", InboundBody::Action(action)).await;
     }
 
-    async fn settled(&self, state: &str, number: i64) {
+    /// What a button of the latest message with buttons sends.
+    pub fn button(&self, number: usize) -> Sensitive<String> {
+        let messages = self.messages();
+        let latest = messages.iter().rev().find(|m| !m.buttons.is_empty());
+        latest.expect("there is no button").buttons[number]
+            .action
+            .clone()
+    }
+
+    pub async fn settled(&self, state: &str, number: i64) {
         let since = Instant::now();
         let query = format!("SELECT count(*) FROM outbox WHERE state = '{state}'");
         while self
@@ -245,7 +249,7 @@ async fn a_message_that_is_never_accepted_does_not_block_others() {
 #[tokio::test]
 async fn unknown_buttons_and_empty_requests_are_harmless() {
     let f = Fixture::new().await;
-    f.send("me", InboundBody::Action(Sensitive::new("allow:1".into())))
+    f.send("me", InboundBody::Action(Sensitive::new("other:1".into())))
         .await;
     f.send("me", InboundBody::Action(Sensitive::new("show:99".into())))
         .await;

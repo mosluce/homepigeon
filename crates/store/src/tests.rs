@@ -288,7 +288,7 @@ fn erasing_history_leaves_no_trace_on_disk() {
 
 mod inbox {
     use homepigeon_core::{
-        agent::{SessionId, ToolServer},
+        agent::{ApprovalId, ApprovalRequest, Decision, SessionId, ToolServer},
         channel::{
             ChannelId, ChatId, ChatKind, EventId, Inbound, InboundBody, ReplyHandle, SenderId,
         },
@@ -503,5 +503,69 @@ mod inbox {
         assert_eq!(count(&store, "runs WHERE state = 'interrupted'"), 1);
         assert_eq!(count(&store, "outbox WHERE body = 'cut off'"), 1);
         assert_eq!(store.workload().unwrap().approvals, 0);
+    }
+
+    fn request(id: &str) -> ApprovalRequest {
+        ApprovalRequest {
+            id: ApprovalId::new(id),
+            tool: "Bash".into(),
+            input: Sensitive::new("{}".into()),
+        }
+    }
+
+    #[test]
+    fn a_request_is_decided_once_and_only_while_its_run_lasts() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        queue(&store, &["a"]);
+        let run = store.start_next_run().unwrap().unwrap().id;
+        let id = |id: &str| ApprovalId::new(id);
+        for name in ["1", "2", "3"] {
+            assert!(store.add_approval(run, &request(name)).unwrap());
+        }
+        assert!(store.add_approval(run, &request("1")).is_err());
+        assert_eq!(store.pending_approvals().unwrap().len(), 3);
+        assert_eq!(store.approval_decision(&id("1")).unwrap(), None);
+
+        // The first decision stands.
+        assert!(store.decide_approval(&id("1"), Decision::Deny).unwrap());
+        assert!(!store.decide_approval(&id("1"), Decision::Allow).unwrap());
+        assert!(
+            !store
+                .decide_approval(&id("unknown"), Decision::Allow)
+                .unwrap()
+        );
+        assert!(store.decide_approval(&id("2"), Decision::TimedOut).unwrap());
+        assert!(!store.decide_approval(&id("2"), Decision::Allow).unwrap());
+
+        store.finish_run(run, RunEnd::Failed, "").unwrap();
+        assert!(!store.decide_approval(&id("3"), Decision::Allow).unwrap());
+        assert!(!store.add_approval(run, &request("4")).unwrap());
+        for (name, decision) in [
+            ("1", Decision::Deny),
+            ("2", Decision::TimedOut),
+            ("3", Decision::Deny),
+        ] {
+            assert_eq!(store.approval_decision(&id(name)).unwrap(), Some(decision));
+        }
+    }
+
+    #[test]
+    fn a_tap_from_another_chat_decides_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        queue(&store, &["a"]);
+        let run = store.start_next_run().unwrap().unwrap().id;
+        store.add_approval(run, &request("1")).unwrap();
+        let mut other = event("tap", Duration::ZERO);
+        other.chat = ChatId::new("elsewhere");
+        record(&store, vec![other]);
+        let tap = store.next_event().unwrap().unwrap().id;
+        let id = ApprovalId::new("1");
+        store
+            .tap_approval(tap, &id, Decision::Allow, "gone")
+            .unwrap();
+        assert_eq!(store.approval_decision(&id).unwrap(), None);
+        assert_eq!(count(&store, "outbox WHERE body = 'gone'"), 1);
     }
 }

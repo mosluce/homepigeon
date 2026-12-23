@@ -900,6 +900,7 @@ dependencies = [
  "anyhow",
  "clap",
  "etcetera",
+ "homepigeon-agent-claude",
  "homepigeon-core",
  "homepigeon-store",
  "tempfile",
@@ -923,6 +924,8 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -933,6 +936,7 @@ dependencies = [
  "homepigeon-core",
  "homepigeon-store",
  "rusqlite",
+ "serde_json",
  "tempfile",
  "tokio",
  "tokio-util",

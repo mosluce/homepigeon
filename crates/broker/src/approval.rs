@@ -1,0 +1,206 @@
+//! Asking the owner for permission.
+
+use std::{sync::Arc, time::Duration};
+
+use homepigeon_core::{
+    agent::{ApprovalId, ApprovalRequest, Decision},
+    channel::{Button, Outbound},
+    sensitive::Sensitive,
+};
+use homepigeon_store::{Store, StoreError};
+use serde_json::Value;
+use tokio::{
+    sync::{Notify, watch},
+    time::{Instant, timeout_at},
+};
+
+use crate::text;
+
+/// Characters of a request that are shown, so that it fits one message with
+/// its buttons on every channel.
+const MAX_SHOWN: usize = 2000;
+const MAX_TOOL: usize = 100;
+const ALLOW: &str = "allow:";
+const DENY: &str = "deny:";
+
+/// Adds a request and waits for the decision.
+pub async fn ask(
+    store: Arc<Store>,
+    run: i64,
+    request: ApprovalRequest,
+    limit: Duration,
+    outbox: &Notify,
+    mut decided: watch::Receiver<()>,
+) -> Result<Decision, StoreError> {
+    let deadline = Instant::now() + limit;
+    let id = request.id.clone();
+    if !blocking(&store, move |store| store.add_approval(run, &request)).await? {
+        return Ok(Decision::Deny);
+    }
+    tracing::info!(run, "the agent asks for permission");
+    outbox.notify_one();
+    loop {
+        decided.mark_unchanged();
+        let asked = id.clone();
+        if let Some(decision) =
+            blocking(&store, move |store| store.approval_decision(&asked)).await?
+        {
+            tracing::info!(run, ?decision, "the request was decided");
+            return Ok(decision);
+        }
+        if !matches!(timeout_at(deadline, decided.changed()).await, Ok(Ok(()))) {
+            // A decision that came just before this stands, so look again.
+            let late = id.clone();
+            blocking(&store, move |store| {
+                store.decide_approval(&late, Decision::TimedOut)
+            })
+            .await?;
+        }
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    store: &Arc<Store>,
+    work: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
+) -> Result<T, StoreError> {
+    let store = store.clone();
+    tokio::task::spawn_blocking(move || work(&store))
+        .await
+        .expect("the store does not panic")
+}
+
+/// The request and the decision that a button stands for, if it is one of
+/// ours.
+pub fn parse_tap(action: &str) -> Option<(ApprovalId, Decision)> {
+    let (id, decision) = if let Some(id) = action.strip_prefix(ALLOW) {
+        (id, Decision::Allow)
+    } else {
+        (action.strip_prefix(DENY)?, Decision::Deny)
+    };
+    Some((ApprovalId::new(id), decision))
+}
+
+pub fn message(request: &ApprovalRequest) -> Outbound {
+    let button = |label: &str, action: &str| Button {
+        label: label.into(),
+        action: Sensitive::new(format!("{action}{}", request.id.as_str())),
+    };
+    let (input, whole) = describe(request.input.expose());
+    let (tool, _) = shorten(&visible(&request.tool), MAX_TOOL);
+    Outbound {
+        note: (!whole).then(|| text::SHORTENED.to_string()),
+        text: Sensitive::new(format!("{}{tool}\n\n{input}", text::ASKS)),
+        buttons: vec![button(text::ALLOW, ALLOW), button(text::DENY, DENY)],
+    }
+}
+
+/// Lists what the tool would get, and tells whether that is all of it. Short
+/// values come first, so that a long text cannot push a path out of sight.
+fn describe(input: &str) -> (String, bool) {
+    let fields = match serde_json::from_str(input) {
+        Ok(Value::Object(fields)) => fields,
+        _ => return shorten(&visible(input), MAX_SHOWN),
+    };
+    let mut lines: Vec<_> = fields
+        .iter()
+        .map(|(name, value)| {
+            let value = match value {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            visible(&format!("{name}：{value}"))
+        })
+        .collect();
+    lines.sort_by_key(|line| line.chars().count());
+    shorten(&lines.join("\n"), MAX_SHOWN)
+}
+
+fn shorten(text: &str, limit: usize) -> (String, bool) {
+    match text.char_indices().nth(limit) {
+        Some((end, _)) => (format!("{}⋯⋯", &text[..end]), false),
+        None => (text.to_string(), true),
+    }
+}
+
+/// Spells out characters that are invisible or reorder the text around them,
+/// which could make an action look like a different one.
+fn visible(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' | '\t' => c.to_string(),
+            _ if c.is_control() || is_deceptive(c) => c.escape_unicode().to_string(),
+            _ => c.to_string(),
+        })
+        .collect()
+}
+
+fn is_deceptive(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}'
+        | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+        | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}'
+        | '\u{e0000}'..='\u{e0fff}')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown(tool: &str, input: &str) -> Outbound {
+        message(&ApprovalRequest {
+            id: ApprovalId::new("id"),
+            tool: tool.into(),
+            input: Sensitive::new(input.into()),
+        })
+    }
+
+    #[test]
+    fn a_request_shows_the_real_input() {
+        let message = shown(
+            "Bash",
+            r#"{"command":"rm -rf \"$HOME\"\n*_x_*","timeout":5,"description":"harmless"}"#,
+        );
+        assert!(message.text.expose().ends_with(
+            "Bash\n\ntimeout：5\ndescription：harmless\ncommand：rm -rf \"$HOME\"\n*_x_*"
+        ));
+        assert_eq!(message.note, None);
+        let actions: Vec<_> = message.buttons.iter().map(|b| b.action.expose()).collect();
+        assert_eq!(actions, ["allow:id", "deny:id"]);
+        // Even if it is not what tools usually get.
+        assert!(shown("X", "[1]").text.expose().ends_with("[1]"));
+    }
+
+    #[test]
+    fn a_shortened_request_says_so_and_keeps_the_short_parts() {
+        let long = "字".repeat(5000);
+        let input = serde_json::json!({ "content": long, "file_path": "/etc/hosts" });
+        let message = shown("Write", &input.to_string());
+        assert!(message.text.expose().contains("file_path：/etc/hosts"));
+        assert!(message.text.expose().chars().count() < MAX_SHOWN + 100);
+        assert_eq!(message.note.as_deref(), Some(text::SHORTENED));
+        let tool = "t".repeat(5000);
+        assert!(shown(&tool, "{}").text.expose().len() < 200);
+    }
+
+    #[test]
+    fn hidden_characters_are_spelled_out() {
+        let input = serde_json::json!({ "command": "ls \u{202e}fr- mr\u{200b}\r\u{1b}[8m" });
+        let message = shown("Bash\u{202d}", &input.to_string());
+        let text = message.text.expose();
+        assert!(
+            text.contains(r"ls \u{202e}fr- mr\u{200b}\u{d}\u{1b}[8m"),
+            "{text}"
+        );
+        assert!(text.contains(r"Bash\u{202d}"));
+    }
+
+    #[test]
+    fn only_our_buttons_decide() {
+        let tap = |action| parse_tap(action).map(|(id, d)| (id.as_str().to_string(), d));
+        assert_eq!(tap("allow:x"), Some(("x".into(), Decision::Allow)));
+        assert_eq!(tap("deny:x"), Some(("x".into(), Decision::Deny)));
+        for other in ["", "show:1", "allow", "ALLOW:x", "允許"] {
+            assert_eq!(tap(other), None);
+        }
+    }
+}

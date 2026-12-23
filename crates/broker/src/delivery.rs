@@ -6,19 +6,21 @@
 
 use std::{
     cmp::min,
+    collections::HashMap,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use homepigeon_core::{
-    channel::{Button, Channel, ChatId, Outbound, ReplyHandle, SendError},
+    agent::ApprovalId,
+    channel::{Button, Channel, ChatId, InboundBody, Outbound, ReplyHandle, SendError},
     sensitive::Sensitive,
 };
-use homepigeon_store::{Claimed, Delivery, Owner, StoreError, StoredEvent};
+use homepigeon_store::{Claimed, Delivery, Owner, PendingApproval, StoreError, StoredEvent};
 use tokio::{sync::mpsc, time::Instant};
 use tokio_util::sync::CancellationToken;
 
-use crate::{Broker, RETRY, text};
+use crate::{Broker, RETRY, approval, text};
 
 /// The setting that allows messages that can cost quota; see [`Push`].
 pub const PUSH: &str = "push";
@@ -66,7 +68,21 @@ pub struct Ticket {
     handle: ReplyHandle,
     /// When to stop holding it back.
     due: Instant,
+    arrived: Instant,
     shown_busy: bool,
+    /// For questions to the broker itself, whose answer goes before requests.
+    answer_first: bool,
+}
+
+/// What the delivery loop remembers.
+#[derive(Default)]
+struct Progress {
+    /// The oldest is first.
+    tickets: Vec<Ticket>,
+    /// Results up to this one were pushed, or could not be.
+    pushed: i64,
+    /// When each pending permission request was last shown, or its push tried.
+    shown: HashMap<ApprovalId, Instant>,
 }
 
 /// The run that a "show result" button asks for, if it is such a button.
@@ -92,7 +108,11 @@ impl Broker {
         let age = SystemTime::now()
             .duration_since(event.received_at)
             .unwrap_or_default();
+        let answer_first = matches!(&event.body,
+            InboundBody::Text(text) if text.expose().trim() == "/status");
         Some(Ticket {
+            answer_first,
+            arrived: Instant::now(),
             handle: event.reply.take()?,
             owner: Owner {
                 channel: event.channel.clone(),
@@ -125,16 +145,13 @@ impl Broker {
         incoming: &mut mpsc::UnboundedReceiver<Ticket>,
         done: &CancellationToken,
     ) {
-        // The oldest is first.
-        let mut tickets: Vec<Ticket> = Vec::new();
-        // Results up to this one were pushed, or could not be.
-        let mut pushed = 0;
+        let mut progress = Progress::default();
         loop {
             let last_round = done.is_cancelled();
             while let Ok(ticket) = incoming.try_recv() {
-                tickets.push(ticket);
+                progress.tickets.push(ticket);
             }
-            match self.step(&mut tickets, &mut pushed, done).await {
+            match self.step(&mut progress, done).await {
                 Ok(true) => continue,
                 Ok(false) if last_round => return,
                 Ok(false) => {}
@@ -145,9 +162,9 @@ impl Broker {
                     continue;
                 }
             }
-            let due = tickets.iter().map(|ticket| ticket.due).min();
+            let due = progress.tickets.iter().map(|ticket| ticket.due).min();
             tokio::select! {
-                Some(ticket) = incoming.recv() => tickets.push(ticket),
+                Some(ticket) = incoming.recv() => progress.tickets.push(ticket),
                 () = self.outbox.notified() => {}
                 () = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)),
                     if due.is_some() => {}
@@ -159,13 +176,23 @@ impl Broker {
     /// Does one thing, and returns whether there may be more to do right away.
     async fn step(
         &self,
-        tickets: &mut Vec<Ticket>,
-        pushed: &mut i64,
+        progress: &mut Progress,
         done: &CancellationToken,
     ) -> Result<bool, StoreError> {
         // A former owner gets no more answers.
         let owner = self.gatekeeper.owner().borrow().clone();
-        tickets.retain(|ticket| Some(&ticket.owner) == owner.as_ref());
+        progress
+            .tickets
+            .retain(|ticket| Some(&ticket.owner) == owner.as_ref());
+        if self.show_request(progress).await? {
+            return Ok(true);
+        }
+        let Progress {
+            tickets,
+            pushed,
+            shown,
+            ..
+        } = progress;
 
         let Some(first) = tickets.first() else {
             return self.push_result(pushed, done).await;
@@ -203,6 +230,11 @@ impl Broker {
             return Ok(true);
         }
 
+        if first.answer_first {
+            // Another handle carried the answer, so this one is free.
+            tickets[0].answer_first = false;
+            return Ok(true);
+        }
         if first.due <= Instant::now() {
             let ticket = tickets.remove(0);
             if tickets.is_empty() && unfinished.is_some() {
@@ -217,7 +249,11 @@ impl Broker {
             }
             return Ok(true);
         }
-        if unfinished.is_some() && tickets.iter().any(|ticket| !ticket.shown_busy) {
+        // While the owner is asked, nothing is being worked on.
+        if unfinished.is_some()
+            && shown.is_empty()
+            && tickets.iter().any(|ticket| !ticket.shown_busy)
+        {
             tickets.iter_mut().for_each(|t| t.shown_busy = true);
             let busy = channel.show_busy(&tickets[0].chat);
             if !matches!(tokio::time::timeout(BUSY_TIMEOUT, busy).await, Ok(Ok(()))) {
@@ -227,6 +263,62 @@ impl Broker {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// Shows a permission request if there is one that is new, or that was
+    /// shown before the owner wrote or tapped something again.
+    async fn show_request(&self, progress: &mut Progress) -> Result<bool, StoreError> {
+        let Progress { tickets, shown, .. } = progress;
+        let (pending, push) = self
+            .db(|store| Ok((store.pending_approvals()?, store.setting(PUSH)?)))
+            .await?;
+        shown.retain(|id, _| pending.iter().any(|p| p.request.id == *id));
+        let now = Instant::now();
+        let next = |ticket: Option<&Ticket>| {
+            pending
+                .iter()
+                .find(|p| match (shown.get(&p.request.id), ticket) {
+                    (None, _) => true,
+                    (Some(_), None) => false,
+                    (Some(shown), Some(ticket)) => *shown < ticket.arrived || ticket.due <= now,
+                })
+        };
+        let (request, ticket): (&PendingApproval, _) = match tickets.first() {
+            Some(ticket) if ticket.answer_first => return Ok(false),
+            Some(ticket) => match next(Some(ticket)) {
+                Some(request) => (request, Some(tickets.remove(0))),
+                None => return Ok(false),
+            },
+            None if Push::from_setting(push.as_deref()) == Push::Off => return Ok(false),
+            None => match next(None) {
+                Some(request) => (request, None),
+                None => return Ok(false),
+            },
+        };
+        let Some(channel) = self.channel(&request.channel) else {
+            // It times out, unless it is decided in the console.
+            shown.insert(request.request.id.clone(), now);
+            return Ok(true);
+        };
+        let message = approval::message(&request.request);
+        let is_push = ticket.is_none();
+        let result = match ticket {
+            Some(ticket) => channel.reply(ticket.handle, &message).await,
+            None => {
+                let result = channel.push(&request.chat, &message).await;
+                self.note_quota(&result).await;
+                result
+            }
+        };
+        if let Err(error) = &result {
+            tracing::warn!(push = is_push, %error, "a permission request was not shown");
+        }
+        // A push is tried once. A failed reply is repeated with the next handle.
+        if result.is_ok() || is_push {
+            shown.insert(request.request.id.clone(), Instant::now());
+        }
+        tickets.iter_mut().for_each(|t| t.shown_busy = false);
+        Ok(true)
     }
 
     /// Pushes the oldest result the owner has not seen, if they want that.

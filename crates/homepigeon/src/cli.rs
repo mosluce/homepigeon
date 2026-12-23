@@ -6,6 +6,7 @@ use std::{
 
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
+use homepigeon_agent_claude::{APPROVAL_COMMAND, serve_approvals};
 use homepigeon_store::{Retention, Store};
 
 use crate::{data_dir::DataDir, logging};
@@ -28,6 +29,9 @@ enum Command {
     Run,
     /// Open the local console in a browser.
     Open,
+    /// Asks the broker for permission on behalf of the agent.
+    #[command(name = APPROVAL_COMMAND, hide = true)]
+    McpApproval,
     /// Start the broker automatically when you sign in.
     #[command(subcommand)]
     Service(ServiceCommand),
@@ -44,6 +48,7 @@ impl Cli {
         match self.command {
             Command::Run => run(&DataDir::open(self.data_dir)?),
             Command::Open => bail!("`open` is not implemented yet"),
+            Command::McpApproval => Ok(serve_approvals()?),
             Command::Service(ServiceCommand::Install | ServiceCommand::Uninstall) => {
                 bail!("`service` is not implemented yet")
             }

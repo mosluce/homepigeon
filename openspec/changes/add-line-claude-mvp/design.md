@@ -39,11 +39,11 @@ LINE ─HTTPS─► cloudflared ─► public listener（webhook、healthz）
                                  SQLite ◄──────────────┐
                                     │                  │
 瀏覽器 ─loopback─► console listener ─► Core ─► delivery ─► LINE API
-                        ▲           │
-                        │           ▼
-                        │      claude -p（子程序）
-                        │           │ 權限請求
-                        └── homepigeon mcp-approval（stdio MCP）
+                                  ▲ │
+          權限請求（每次執行專屬） │ ▼
+                          loopback │ claude -p（子程序）
+                                  │ │
+                          homepigeon mcp-approval（stdio MCP）
 ```
 
 Public 與 console 使用不同 port 和不同 router。tunnel 只指向前者，因此設定錯誤也不會公開 console。替代方案是單一 port 以路徑區分，但只要一個路由疏漏就會外洩。
@@ -104,12 +104,19 @@ claude -p --output-format stream-json --verbose
 
 ### 4. 權限核准走官方的 MCP 介面
 
-Broker 執行檔兼作 stdio MCP server（隱藏子命令 `mcp-approval`），由 `claude` 啟動。它以每次執行專屬的 token 連到 console listener 建立請求，並等待決定。
+Broker 執行檔兼作 stdio MCP server（隱藏子命令 `mcp-approval`），由 `claude` 啟動。每次執行會在 loopback 開一個專屬的 listener，執行結束即關閉；MCP server 以該次執行的 token 連線，提出請求並等待決定。
 
+原先打算共用 console listener，但專屬 listener 沒有任何核准用的訊息，連誤設權限的可能都不存在，也不受 console 是否啟用影響。
+
+- 位址與 token 放在只有使用者本人可讀的暫存設定檔，不出現在命令列參數
 - 該 token 只能建立請求與讀取該請求的決定，**不能核准**；即使 agent 讀到，也無法自行核准
 - 決定只來自擁有者的 LINE postback 或已登入的 console
 - 回傳單一 text block；允許時附上原始 `updatedInput`，以相容要求此欄位的版本
 - 核准等待期間定期送 progress，避免 MCP idle timeout；時限由 broker 控制
+- 請求狀態存在資料庫，只能從 `pending` 改變一次；工作結束、`/stop`、更換擁有者與重新啟動都會使它失效
+- LINE 按鈕帶有隨機的請求 ID，且只接受與該工作同一個聊天的點擊
+- 顯示的是實際輸入的每個欄位，短的欄位在前，避免過長的內容把路徑擠出畫面；看不見或會改變文字方向的字元以 `\u{…}` 顯示
+- 請求優先於待領結果顯示。文字「允許」與「拒絕」不算決定，也不會傳給 agent
 
 替代方案是 SDK 使用的 stdio control protocol，可少一個 process，但 CLI 文件未將它列為給第三方直接使用的介面。
 

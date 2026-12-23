@@ -2,6 +2,7 @@
 //!
 //! Everything here blocks, so async code must call it through `spawn_blocking`.
 
+mod approvals;
 mod events;
 mod history;
 mod migrate;
@@ -18,6 +19,7 @@ use std::{
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+pub use approvals::PendingApproval;
 pub use events::{Queueing, StoredEvent};
 pub use history::{Cleaned, Retention};
 pub use outbox::{Claimed, Delivery};

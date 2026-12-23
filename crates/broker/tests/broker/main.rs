@@ -1,3 +1,4 @@
+mod approval;
 mod delivery;
 
 use std::{
@@ -10,7 +11,10 @@ use std::{
 use async_trait::async_trait;
 use homepigeon_broker::{Broker, Limits, WORKING_DIR};
 use homepigeon_core::{
-    agent::{Agent, AgentError, AgentInfo, RunHost, RunOutcome, RunRequest, SessionId},
+    agent::{
+        Agent, AgentError, AgentInfo, ApprovalId, ApprovalRequest, Decision, RunHost, RunOutcome,
+        RunRequest, SessionId,
+    },
     channel::{
         ChannelId, ChatId, ChatKind, EventId, EventSink, Inbound, InboundBody, ReplyHandle,
         SenderId,
@@ -29,6 +33,7 @@ struct ScriptedAgent {
     seen: Mutex<Vec<(String, Option<String>, String)>>,
     ended: Mutex<VecDeque<String>>,
     release: Notify,
+    decisions: Mutex<Vec<Decision>>,
 }
 
 #[async_trait]
@@ -68,6 +73,38 @@ impl Agent for ScriptedAgent {
             // Finishes in spite of being cancelled.
             "stubborn" => cancel.cancelled().await,
             "panic" => panic!("on purpose"),
+            // Asks for as many things at once as there are words after it.
+            _ if prompt.starts_with("ask ") => {
+                let ask = |what: &str| {
+                    host.decide(ApprovalRequest {
+                        id: ApprovalId::new(format!("{number}-{what}")),
+                        tool: "Bash".into(),
+                        input: Sensitive::new(format!(r#"{{"command":"{what}"}}"#)),
+                    })
+                };
+                let mut words = prompt.split(' ').skip(1);
+                let first = ask(words.next().unwrap());
+                let decisions = match words.next() {
+                    Some(second) => {
+                        let later = async {
+                            // Lets the first one be stored first.
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            ask(second).await
+                        };
+                        let (first, second) = tokio::join!(first, later);
+                        vec![first, second]
+                    }
+                    None => vec![first.await],
+                };
+                self.decisions.lock().unwrap().extend(&decisions);
+                if cancel.is_cancelled() {
+                    return Err(AgentError::Cancelled);
+                }
+                return Ok(RunOutcome {
+                    session,
+                    reply: Sensitive::new(format!("{decisions:?}")),
+                });
+            }
             "limit" => {
                 let reason = "usage limit reached".to_string();
                 return Err(AgentError::Failed(Sensitive::new(reason)));
@@ -89,6 +126,7 @@ struct Fixture {
     agent: Arc<ScriptedAgent>,
     channel: Arc<FakeChannel>,
     limits: Limits,
+    broker: Option<Arc<Broker>>,
     running: Option<(CancellationToken, JoinHandle<()>)>,
     events: Mutex<u32>,
 }
@@ -109,6 +147,7 @@ impl Fixture {
             agent: Arc::default(),
             channel: Arc::new(FakeChannel::new("line")),
             limits,
+            broker: None,
             running: None,
             events: Mutex::default(),
             work,
@@ -126,13 +165,14 @@ impl Fixture {
 
     fn start(&mut self) {
         let shutdown = CancellationToken::new();
-        let broker = Broker::new(
+        let broker = Arc::new(Broker::new(
             self.store.clone(),
             self.gatekeeper.clone(),
             self.agent.clone(),
             vec![self.channel.clone()],
             self.limits,
-        );
+        ));
+        self.broker = Some(broker.clone());
         let token = shutdown.clone();
         let task = tokio::spawn(async move { broker.run(token).await.unwrap() });
         self.running = Some((shutdown, task));

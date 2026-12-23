@@ -3,6 +3,7 @@
 //! The broker never touches the sign-in: it starts the unmodified program and
 //! the program finds its own credentials.
 
+mod approval;
 mod locate;
 mod output;
 mod process;
@@ -27,7 +28,9 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{output::Transcript, process::ProcessTree};
+use crate::{approval::Desk, output::Transcript, process::ProcessTree};
+
+pub use crate::approval::{APPROVAL_COMMAND, serve_approvals};
 
 /// The oldest version this was tested with.
 const MIN_VERSION: [u32; 3] = [2, 1, 357];
@@ -55,15 +58,17 @@ const SESSION_VARIABLES: [&str; 9] = [
     "CLAUDE_PID",
 ];
 
-#[derive(Default)]
 pub struct ClaudeAgent {
     program: Option<PathBuf>,
+    approver: PathBuf,
 }
 
 impl ClaudeAgent {
     /// Uses `program` if given, and otherwise looks in the usual places.
-    pub fn new(program: Option<PathBuf>) -> Self {
-        Self { program }
+    /// `approver` is a program that calls [`serve_approvals`] when started with
+    /// [`APPROVAL_COMMAND`].
+    pub fn new(program: Option<PathBuf>, approver: PathBuf) -> Self {
+        Self { program, approver }
     }
 
     fn program(&self) -> Result<PathBuf, AgentError> {
@@ -156,11 +161,19 @@ impl Agent for ClaudeAgent {
         host: Arc<dyn RunHost>,
         cancel: CancellationToken,
     ) -> Result<RunOutcome, AgentError> {
-        let mut command = command(&self.program()?);
+        let program = self.program()?;
+        let desk = Desk::open(&self.approver, host.clone())
+            .await
+            .map_err(|error| failed(&format!("permission requests cannot be handled: {error}")))?;
+        let mut command = command(&program);
         command
             .args(["-p", "--output-format", "stream-json", "--verbose"])
             // Overrides a default of skipping permission checks.
             .args(["--permission-mode", "manual"])
+            // In addition to the user's own tool servers.
+            .arg("--mcp-config")
+            .arg(desk.config())
+            .args(["--permission-prompt-tool", &Desk::tool()])
             .env("MCP_CONNECTION_NONBLOCKING", "0")
             .env("MCP_CONNECT_TIMEOUT_MS", CONNECT_TIMEOUT_MS)
             .current_dir(&request.working_dir)

@@ -1,5 +1,6 @@
 use std::{
     fs,
+    io::{BufRead, BufReader, Write},
     path::Path,
     process::{Child, Command, Output, Stdio},
     thread,
@@ -103,6 +104,39 @@ fn unfinished_commands_fail_instead_of_pretending_to_work() {
         assert_eq!(output.status.code(), Some(1));
         assert!(stderr(&output).contains("not implemented"));
     }
+}
+
+#[test]
+fn the_approval_server_needs_the_broker_and_keeps_out_of_its_data() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("data");
+    let output = homepigeon(&dir).arg("mcp-approval").output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(!dir.exists());
+
+    // Without a broker the answer is no.
+    let mut server = homepigeon(&dir)
+        .arg("mcp-approval")
+        .env("HOMEPIGEON_APPROVAL_ADDRESS", "127.0.0.1:1")
+        .env("HOMEPIGEON_APPROVAL_TOKEN", "x")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = server.stdin.take().unwrap();
+    let call = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"approve","arguments":{"tool_name":"Bash","input":{}}}}"#;
+    writeln!(input, "{call}").unwrap();
+    let mut answer = String::new();
+    BufReader::new(server.stdout.take().unwrap())
+        .read_line(&mut answer)
+        .unwrap();
+    assert!(
+        answer.contains("deny") && answer.contains("\"id\":7"),
+        "{answer}"
+    );
+    drop(input);
+    assert!(server.wait().unwrap().success());
 }
 
 #[cfg(unix)]

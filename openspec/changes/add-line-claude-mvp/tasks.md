@@ -54,10 +54,10 @@
 
 ## 8. 權限核准
 
-- [ ] 8.1 實作 `mcp-approval` stdio server，以及只能建立請求的單次執行 token
-- [ ] 8.2 實作請求狀態機：單次決定、逾時、工作結束與 broker 中止時拒絕
-- [ ] 8.3 實作 LINE 請求訊息、按鈕、截短標示與 console 決定
-- [ ] 8.4 安全測試：agent 持有的 token 無法核准、偽造與重播的 postback 無效
+- [x] 8.1 實作 `mcp-approval` stdio server，以及只能建立請求的單次執行 token
+- [x] 8.2 實作請求狀態機：單次決定、逾時、工作結束與 broker 中止時拒絕
+- [x] 8.3 實作 LINE 請求訊息、按鈕、截短標示與 console 決定
+- [x] 8.4 安全測試：agent 持有的 token 無法核准、偽造與重播的 postback 無效
 
 ## 9. Tunnel
 

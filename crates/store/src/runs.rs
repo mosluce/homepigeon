@@ -216,7 +216,7 @@ impl Store {
     }
 }
 
-fn is_running(connection: &Connection, run: i64) -> rusqlite::Result<bool> {
+pub(crate) fn is_running(connection: &Connection, run: i64) -> rusqlite::Result<bool> {
     connection.query_row(
         "SELECT EXISTS (SELECT 1 FROM runs WHERE id = ?1 AND state = 'running')",
         [run],

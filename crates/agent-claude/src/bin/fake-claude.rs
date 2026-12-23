@@ -3,12 +3,13 @@
 
 use std::{
     env, fs,
-    io::{Read, Write, stdin, stdout},
-    process::{Command, exit},
+    io::{BufRead, BufReader, Read, Write, stdin, stdout},
+    process::{Command, Stdio, exit},
     thread::sleep,
     time::Duration,
 };
 
+use homepigeon_agent_claude::{APPROVAL_COMMAND, serve_approvals};
 use serde_json::{Value, json};
 
 fn say(event: &Value) {
@@ -31,6 +32,10 @@ fn main() {
         Some("auth") => {
             say(&json!({ "loggedIn": mode != "signed-out" }));
             exit(i32::from(mode == "signed-out"));
+        }
+        Some(APPROVAL_COMMAND) => {
+            serve_approvals().unwrap();
+            return;
         }
         // Proves that it is alive by writing to a file, and ends when a test
         // removes the directory.
@@ -97,6 +102,14 @@ fn main() {
             say(&json!({ "type": "assistant", "message": {} }));
             result(false, &prompt);
         }
+        // Takes the prompt as a shell command that needs permission.
+        "ask" => {
+            let verdict = ask(&args, &prompt);
+            if verdict["behavior"] == "allow" {
+                fs::write("ran", verdict["updatedInput"]["command"].as_str().unwrap()).unwrap();
+            }
+            result(false, &verdict.to_string());
+        }
         "crash" => {
             eprintln!("boom sk-ant-SECRET");
             exit(3);
@@ -125,6 +138,63 @@ fn main() {
         }
         other => panic!("unknown mode {other}"),
     }
+}
+
+/// Uses the tool server the way the real CLI does.
+fn ask(args: &[String], command: &str) -> Value {
+    let value = |name: &str| {
+        let at = args.iter().position(|a| a == name).unwrap();
+        args[at + 1].clone()
+    };
+    let config = fs::read(value("--mcp-config")).unwrap();
+    let config: Value = serde_json::from_slice(&config).unwrap();
+    let tool = value("--permission-prompt-tool");
+    let (server, tool) = tool
+        .strip_prefix("mcp__")
+        .unwrap()
+        .split_once("__")
+        .unwrap();
+    let server = &config["mcpServers"][server];
+    let env = server["env"].as_object().unwrap();
+    // For a test that plays a dishonest agent.
+    fs::write("env.json", server["env"].to_string()).unwrap();
+    let mut child = Command::new(server["command"].as_str().unwrap())
+        .args(
+            server["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a.as_str().unwrap()),
+        )
+        .envs(env.iter().map(|(k, v)| (k, v.as_str().unwrap())))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut to = child.stdin.take().unwrap();
+    let mut from = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut call = |method: &str, params: Value| -> Value {
+        let id = 1;
+        let request = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        writeln!(to, "{request}").unwrap();
+        let answer: Value = serde_json::from_str(&from.next().unwrap().unwrap()).unwrap();
+        assert_eq!(answer["id"], id);
+        answer["result"].clone()
+    };
+    let hello = call("initialize", json!({ "protocolVersion": "2025-06-18" }));
+    assert_eq!(hello["protocolVersion"], "2025-06-18");
+    let tools = call("tools/list", json!({}));
+    assert_eq!(tools["tools"][0]["name"], tool);
+    let arguments = json!({
+        "tool_name": "Bash", "input": { "command": command }, "tool_use_id": "t",
+    });
+    let answer = call(
+        "tools/call",
+        json!({ "name": tool, "arguments": arguments }),
+    );
+    drop(to);
+    child.wait().unwrap();
+    serde_json::from_str(answer["content"][0]["text"].as_str().unwrap()).unwrap()
 }
 
 fn start_heartbeat() {

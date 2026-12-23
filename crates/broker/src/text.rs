@@ -25,10 +25,20 @@ pub const SHOW_RESULT: &str = "查看結果";
 pub const CONTINUE: &str = "繼續";
 pub const NOTHING_TO_SHOW: &str = "目前沒有等待查看的結果。";
 pub const MAYBE_DUPLICATE: &str = "（上次傳送時連線中斷，以下內容可能重複。）";
+pub const ASKS: &str = "需要你的同意才能執行：";
+pub const ALLOW: &str = "允許";
+pub const DENY: &str = "拒絕";
+pub const SHORTENED: &str =
+    "內容過長，以下已截短。允許前，請先在電腦上的 homepigeon 主控台查看完整內容。";
+pub const REQUEST_GONE: &str = "這個請求已失效，沒有改變任何結果。";
 pub const CRASHED: &str = "執行時發生內部錯誤。";
 
 pub fn timed_out(limit: Duration) -> String {
     format!("執行超過 {}，已自動停止。", duration(limit))
+}
+
+pub fn unanswered(requests: usize) -> String {
+    format!("（有 {requests} 個操作因為等待同意逾時而沒有執行。）")
 }
 
 pub fn status(running_for: Option<Duration>, work: Workload) -> String {
