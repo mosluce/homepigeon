@@ -9,10 +9,10 @@
 ## 2. 專案骨架
 
 - [x] 2.1 建立 Cargo workspace 與七個 crate，設定 `unsafe_code = "forbid"`、rustfmt、clippy
-- [ ] 2.2 建立 CI：Windows、Linux、macOS 執行 fmt、clippy、test 與相依套件稽核
+- [x] 2.2 建立 CI：Windows、Linux、macOS 執行 fmt、clippy、test 與相依套件稽核
 - [x] 2.3 在 `core` 定義 `Channel`、`Agent`、`Tunnel` traits 與領域型別，並提供測試用 fake
-- [ ] 2.4 實作 CLI 命令（`run`、`open`、`service`）、各平台資料目錄、檔案權限與單一執行個體鎖
-- [ ] 2.5 設定 log，並以測試確認祕密、訊息與回覆不會出現
+- [x] 2.4 實作 CLI 命令（`run`、`open`、`service`）、各平台資料目錄、檔案權限與單一執行個體鎖（`open` 與 `service` 目前只有命令入口，功能分別在 10.1 與 11.1）
+- [x] 2.5 設定 log，並以測試確認祕密、訊息與回覆不會出現
 
 ## 3. 儲存
 
