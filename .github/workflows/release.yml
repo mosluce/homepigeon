@@ -79,12 +79,29 @@ jobs:
         with:
           name: licenses
       # Each is then installed and used, because that is what people download.
+      # Sets SIGN_IDENTITY. Without the secrets, the image is made unsigned.
+      - name: import the signing certificate
+        if: runner.os == 'macOS'
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -n "$MACOS_CERTIFICATE" ]; then
+            packaging/macos/import-certificate.sh
+          else
+            echo "::warning::no signing certificate, so the macOS app is neither signed nor notarized"
+          fi
       - name: pack for macOS
         if: runner.os == 'macOS'
+        env:
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
         run: |
           mkdir dist
           image=dist/homepigeon-$VERSION-${{ matrix.name }}.dmg
           packaging/macos/package.sh "target/$TARGET/release" THIRD-PARTY-LICENSES.txt "$VERSION" "$image"
+          if [ -n "${SIGN_IDENTITY:-}" ]; then packaging/macos/notarize.sh "$image"; fi
           packaging/macos/test.sh "$image" "$VERSION"
       - name: pack for Windows
         if: runner.os == 'Windows'
