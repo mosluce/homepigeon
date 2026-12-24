@@ -116,6 +116,36 @@ impl Tunnel for DeadTunnel {
     }
 }
 
+/// Works except while this is true.
+struct Fragile(watch::Sender<bool>);
+
+#[async_trait]
+impl Tunnel for Fragile {
+    async fn run(
+        &self,
+        _: std::net::SocketAddr,
+        status: watch::Sender<TunnelStatus>,
+        shutdown: CancellationToken,
+    ) -> Result<(), TunnelError> {
+        let mut broken = self.0.subscribe();
+        loop {
+            status.send_replace(if *broken.borrow_and_update() {
+                TunnelStatus::Offline {
+                    reason: "it broke".into(),
+                }
+            } else {
+                TunnelStatus::Online {
+                    public_url: "https://fake.example".into(),
+                }
+            });
+            tokio::select! {
+                _ = broken.changed() => {}
+                () = shutdown.cancelled() => return Ok(()),
+            }
+        }
+    }
+}
+
 /// LINE's side.
 struct Line {
     webhook: String,
@@ -297,7 +327,12 @@ impl Fixture {
 
     /// With every step of the setup done, for the user `me`.
     async fn ready(approval: Option<ApprovalRequest>) -> Self {
-        let f = Self::new(approval, keychain()).await;
+        let tunnel = Fragile(watch::Sender::new(false));
+        Self::ready_with(approval, Arc::new(tunnel)).await
+    }
+
+    async fn ready_with(approval: Option<ApprovalRequest>, tunnel: Arc<dyn Tunnel>) -> Self {
+        let f = Self::with_tunnel(approval, keychain(), tunnel).await;
         f.begin().await;
         let work = f.dir.path().to_str().unwrap().to_string();
         f.act("working-dir", &[("path", &work), ("confirmed", "yes")])
@@ -444,7 +479,7 @@ fn request(id: &str) -> ApprovalRequest {
     }
 }
 
-const PAGES: [&str; 11] = [
+const PAGES: [&str; 12] = [
     "",
     "setup",
     "status",
@@ -453,6 +488,7 @@ const PAGES: [&str; 11] = [
     "settings",
     "folders",
     "rich-menu",
+    "rich-menu-row",
     "style.css",
     "live.js",
     "nothing",
@@ -562,7 +598,7 @@ async fn other_websites_can_neither_read_nor_change_anything() {
         }
     }
     let page = f.page("settings").await;
-    assert!(page.contains("value=\"off\" checked"));
+    assert!(page.contains("value=\"off\" selected"));
 
     let response = f.get("status").header("cookie", &f.cookie).send().await;
     let headers = response.unwrap().headers().clone();
@@ -728,19 +764,23 @@ async fn a_folder_is_chosen_without_typing_its_path() {
 async fn starting_at_sign_in_is_off_until_the_owner_turns_it_on() {
     let f = Fixture::new(None, keychain()).await;
     let page = f.page("settings").await;
-    assert!(page.contains("<strong>已關閉</strong>") && !page.contains("value=\"off\">關閉"));
+    let switch = |on: bool| format!("aria-checked=\"{on}\" aria-labelledby=\"autostart-name\"");
+    assert!(page.contains(&switch(false)));
     let page = f.act("autostart", &[("autostart", "on")]).await;
-    assert!(page.contains("下次登入電腦時") && page.contains("<strong>已開啟</strong>"));
+    assert!(page.contains("下次登入電腦時") && page.contains(&switch(true)));
     let page = f.act("autostart", &[("autostart", "off")]).await;
-    assert!(page.contains("已關閉自動啟動") && page.contains("<strong>已關閉</strong>"));
+    assert!(page.contains("已關閉自動啟動") && page.contains(&switch(false)));
 
     // Another copy turned it on.
     let place = f.dir.path().join("autostart");
     let other = Autostart::for_test(f.dir.path().join("other"), place);
     other.enable().unwrap();
-    assert!(f.page("settings").await.contains("另一份 homepigeon"));
+    let page = f.page("settings").await;
+    assert!(page.contains("另一份 homepigeon") && page.contains("改用這一份"));
+    // Neither on nor off.
+    assert!(!page.contains(&switch(true)) && !page.contains(&switch(false)));
     let page = f.act("autostart", &[("autostart", "on")]).await;
-    assert!(page.contains("<strong>已開啟</strong>"));
+    assert!(page.contains(&switch(true)));
     assert_eq!(other.state().unwrap(), homepigeon_autostart::State::Other);
 }
 
@@ -784,7 +824,7 @@ async fn trouble_with_the_public_url_is_explained() {
     // Another port helps at once. The setup stays here and offers other ways.
     f.act("public", &[("kind", "quick"), ("port", "0")]).await;
     let page = f.wait_for("setup", "離線：it is dead").await;
-    assert!(page.contains("臨時網址目前連不上") && page.contains("自備網址"));
+    assert!(page.contains("請改用自己的 Cloudflare Tunnel 或自備網址"));
     let page = f.page("status").await;
     assert!(page.contains("離線：it is dead") && page.contains("會自動重試"));
 
@@ -1064,7 +1104,8 @@ async fn another_agent_starts_a_new_conversation() {
     assert!(!page.contains("配對你的 LINE 帳號"));
     // It works already, so there is nothing to set up.
     f.wait_for("setup", "設定完成").await;
-    assert!(f.page("settings").await.contains("<strong>Codex</strong>"));
+    let page = f.page("settings").await;
+    assert!(page.contains("<strong>Codex</strong> <span class=\"used\">使用中"));
     for (text, new) in [("two", true), ("three", false)] {
         f.say("me", text).await;
         f.reply_with(text).await;
@@ -1099,13 +1140,13 @@ async fn the_buttons_in_the_chat_work_like_the_commands() {
     let menus = f.line.lock().unwrap().menus.clone();
     // Nothing happens at LINE before the owner asks for it.
     let page = f.page("rich-menu").await;
-    assert!(page.contains("查不到使用中的選單") && page.contains("Official Account Manager"));
+    assert!(page.contains("查不到使用中的圖文選單") && page.contains("Official Account Manager"));
     // The script would load it, and so ask LINE, again and again.
-    assert!(!page.contains("data-live") && !page.contains("移除 homepigeon 的選單</button>"));
+    assert!(!page.contains("data-live") && !page.contains("value=\"remove\""));
     assert!(menus.lock().changes.is_empty());
 
     let page = f.act("rich-menu", &[("action", "install")]).await;
-    assert!(page.contains("選單已啟用") && page.contains("正在使用 homepigeon 的選單。"));
+    assert!(page.contains("圖文選單已啟用") && page.contains("正在使用 homepigeon 的圖文選單。"));
     let taps: Vec<String> = {
         let line = menus.lock();
         let areas = line.menus[0].definition["areas"].as_array().unwrap();
@@ -1128,7 +1169,7 @@ async fn the_buttons_in_the_chat_work_like_the_commands() {
     }
 
     let page = f.act("rich-menu", &[("action", "remove")]).await;
-    assert!(page.contains("已移除選單") && page.contains("查不到使用中的選單"));
+    assert!(page.contains("已關閉圖文選單") && page.contains("查不到使用中的圖文選單"));
     assert!(menus.ids().is_empty());
 }
 
@@ -1141,7 +1182,7 @@ async fn trouble_with_the_menu_does_not_stop_the_messages() {
 
     menus.lock().refuse = Some(("POST /v2/bot/richmenu", 429));
     let page = f.act("rich-menu", &[("action", "install")]).await;
-    assert!(page.contains("每小時") && page.contains("啟用選單"));
+    assert!(page.contains("每小時") && page.contains("啟用圖文選單"));
     menus.lock().refuse = Some(("GET", 500));
     let page = f.page("rich-menu").await;
     assert!(page.contains("LINE 回報錯誤") && page.contains("不影響收發訊息"));
@@ -1155,10 +1196,213 @@ async fn trouble_with_the_menu_does_not_stop_the_messages() {
     assert!(page.contains("&#60;i&#62;Shop") && page.contains("name=\"replace\" value=\"shop\""));
     let install = [("action", "install"), ("replace", "shop")];
     let page = f.act("rich-menu", &install).await;
-    assert!(page.contains("請先勾選確認"));
+    assert!(page.contains("再確認一次"));
     assert_eq!(menus.lock().default.as_deref(), Some("shop"));
     let agreed = [install[0], install[1], ("confirmed", "yes")];
     let page = f.act("rich-menu", &agreed).await;
-    assert!(page.contains("正在使用 homepigeon 的選單。"));
+    assert!(page.contains("正在使用 homepigeon 的圖文選單。"));
     assert!(menus.ids().contains(&"shop".to_string()));
+}
+
+/// What the script replaces when it changes, by its id.
+fn part<'a>(page: &'a str, id: &str) -> &'a str {
+    let (_, rest) = page.split_once(&format!("id=\"{id}\"")).unwrap();
+    rest.split("data-live").nth(1).unwrap()
+}
+
+/// The ids of the settings, and whether they are unfolded.
+fn is_open(page: &str, item: &str) -> bool {
+    let (_, rest) = page.split_once(&format!("id=\"{item}\"")).unwrap();
+    let (_, rest) = rest.split_once("<details").unwrap();
+    rest.starts_with(" open>")
+}
+
+const FOLDED: [&str; 5] = ["working-dir", "public", "agent", "line", "pairing"];
+
+#[tokio::test]
+async fn the_settings_show_everything_before_anything_is_unfolded() {
+    let f = Fixture::ready(None).await;
+    for path in ["settings", "settings?open=", "settings?open=nothing%22%3E"] {
+        let page = f.page(path).await;
+        assert!(!FOLDED.iter().any(|item| is_open(&page, item)), "{path}");
+        assert!(!page.contains("nothing"));
+    }
+    for item in FOLDED {
+        let page = f.page(&format!("settings?open={item}#{item}")).await;
+        for other in FOLDED {
+            assert_eq!(is_open(&page, other), other == item, "{item}: {other}");
+        }
+    }
+    let page = f.wait_for("settings", "臨時網址，已連線").await;
+    let mut rest = page.as_str();
+    for text in [
+        "<h2>一般</h2>",
+        "工作目錄</strong>",
+        f.dir.path().to_str().unwrap(),
+        "公開網址</strong>",
+        "自動啟動</strong>",
+        "<h2>Agents</h2>",
+        "Claude Code</strong> <span class=\"used\">使用中",
+        "已登入",
+        "Codex</strong>",
+        "<h2>LINE</h2>",
+        "憑證</strong>",
+        "@pigeon",
+        "配對</strong>",
+        "已配對一個 LINE 帳號",
+        "圖文選單</strong>",
+        "主動通知</strong>",
+    ] {
+        rest = rest.split_once(text).unwrap_or_else(|| panic!("{text}")).1;
+    }
+}
+
+#[tokio::test]
+async fn a_mistake_is_shown_where_it_was_made() {
+    let f = Fixture::ready(None).await;
+    let form = |url, token, port| {
+        let kind = ("kind", "named");
+        [kind, ("url", url), ("token", token), ("port", port)]
+    };
+    let wrong = |page: &str, field: &str| {
+        let marked = page.matches("aria-invalid").count() == 1;
+        marked && page.contains(&format!("aria-describedby=\"wrong-{field}\""))
+    };
+    let page = f
+        .act("public", &form("bot.example", "PRIVATE-t", "7"))
+        .await;
+    assert!(is_open(&page, "public") && wrong(&page, "url"));
+    assert!(page.contains("value=\"named\" checked") && page.contains("value=\"bot.example\""));
+    assert!(page.contains("value=\"7\"") && !page.contains("PRIVATE-t"));
+    // It is shown once.
+    assert!(!f.page("settings").await.contains("aria-invalid"));
+    let mistake = form("https://x.example", "PRIVATE-t", "7");
+    let page = f.act("public", &mistake).await;
+    assert!(wrong(&page, "token") && !page.contains("PRIVATE-t"));
+    let page = f.act("public", &form("https://x.example", "", "x")).await;
+    assert!(wrong(&page, "port"));
+
+    let line = |secret, token| [("channel_secret", secret), ("access_token", token)];
+    let page = f.act("line", &line("PRIVATE-s", TOKEN)).await;
+    assert!(is_open(&page, "line") && wrong(&page, "channel_secret"));
+    assert!(!page.contains("PRIVATE-s") && !page.contains(TOKEN));
+    let page = f.act("line", &line(SECRET, "PRIVATE-wrong")).await;
+    assert!(wrong(&page, "access_token") && !page.contains("PRIVATE-wrong"));
+    let page = f.act("working-dir", &[("path", "relative/<dir>")]).await;
+    assert!(is_open(&page, "working-dir") && wrong(&page, "path"));
+    assert!(page.contains("value=\"relative/&#60;dir&#62;\""));
+    let page = f.act("agent", &[("program", "relative")]).await;
+    assert!(is_open(&page, "agent") && wrong(&page, "program"));
+
+    // What worked is confirmed there, and needs no form any more.
+    let page = f.act("line", &line(SECRET, TOKEN)).await;
+    assert!(!is_open(&page, "line"));
+    let own = page.split_once("id=\"line\"").unwrap().1;
+    let own = own.split_once("id=\"pairing\"").unwrap().0;
+    assert!(own.contains("已連結官方帳號「"));
+    let page = f.act("push", &[("push", "approvals")]).await;
+    assert!(page.contains("value=\"approvals\" selected"));
+    assert!(
+        page.split_once("id=\"push\"")
+            .unwrap()
+            .1
+            .contains("已儲存通知設定")
+    );
+}
+
+#[tokio::test]
+async fn the_page_and_the_icon_agree_on_how_things_are() {
+    let f = Fixture::with_tunnel(None, keychain(), Arc::new(DeadTunnel)).await;
+    let page = f.page("status").await;
+    assert!(page.contains("還有設定沒有完成") && page.contains("href=\"setup\""));
+    assert_eq!(f.state().await["level"], "setup");
+
+    let tunnel = Arc::new(Fragile(watch::Sender::new(false)));
+    let f = Fixture::ready_with(Some(request("request-1")), tunnel.clone()).await;
+    f.wait_for("status", "已連線，等你傳訊息").await;
+    assert_eq!(f.state().await["text"], "已連線");
+    f.say("me", "please").await;
+    let page = f.wait_for("status", "Claude Code 等你決定").await;
+    assert_eq!(f.state().await["text"], "有操作等待你決定");
+    assert!(!part(&page, "now-live").contains("<button"));
+
+    // Only the time goes on, so the buttons stay as they are.
+    f.wait_for("status", "已執行 1 秒").await;
+    let later = f.wait_for("status", "已執行 2 秒").await;
+    for id in ["approvals-live", "run-live"] {
+        assert!(part(&page, id).contains("<button"));
+        assert_eq!(part(&page, id), part(&later, id), "{id}");
+    }
+
+    // Trouble is not hidden by the question.
+    tunnel.0.send_replace(true);
+    let page = f.wait_for("status", "離線：it broke").await;
+    assert!(page.contains("Claude Code 等你決定") && page.contains("允許這一次"));
+    assert!(part(&page, "now-live").contains("<li class=\"bad\">"));
+    tunnel.0.send_replace(false);
+    f.act("decide", &[("id", "request-1"), ("decision", "deny")])
+        .await;
+    f.wait_for("status", "已連線，等你傳訊息").await;
+    let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = taken.local_addr().unwrap().port().to_string();
+    f.act("public", &[("kind", "quick"), ("port", &port)]).await;
+    let page = f.wait_for("status", "無法使用連接埠").await;
+    assert_eq!(f.state().await["text"], "公開網址需要處理");
+    // One cause, one station.
+    let now = part(&page, "now-live");
+    assert!(now.contains("現在收不到 LINE 的訊息"));
+    assert_eq!(now.matches("<li class=\"bad\">").count(), 1, "{now}");
+    assert!(now.contains("</span><strong>公開網址</strong><span class=\"state\">需要處理"));
+    assert!(page.contains("href=\"settings?open=public#public\""));
+}
+
+#[tokio::test]
+async fn the_settings_ask_line_about_the_menu_only_once() {
+    let f = Fixture::ready(None).await;
+    let menus = f.line.lock().unwrap().menus.clone();
+    // Not with the page, which works without LINE and without the script.
+    menus.lock().refuse = Some(("GET", 500));
+    for _ in 0..3 {
+        let page = f.page("settings").await;
+        assert!(
+            page.contains("data-load=\"rich-menu-row\"") && page.contains("href=\"rich-menu\"")
+        );
+        assert!(!page.contains("LINE 回報錯誤"));
+    }
+    let row = f.page("rich-menu-row").await;
+    assert!(row.contains("無法取得狀態：LINE 回報錯誤") && !row.contains("role=\"switch\""));
+    menus.lock().refuse = None;
+
+    let row = f.page("rich-menu-row").await;
+    assert!(row.contains("aria-checked=\"false\"") && row.contains("Official Account Manager"));
+    assert!(!row.contains("data-live") && !row.contains("<html"));
+    let from = ("from", "settings");
+    let page = f.act("rich-menu", &[("action", "install"), from]).await;
+    assert!(page.contains("<h1>設定</h1>") && page.contains("圖文選單已啟用"));
+    let row = f.page("rich-menu-row").await;
+    assert!(row.contains("aria-checked=\"true\"") && !row.contains("舊版"));
+
+    // Made by an older version.
+    let name = {
+        let mut line = menus.lock();
+        let name = line.menus[0].definition["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        line.menus[0].definition["name"] = json!(format!("{name}-old"));
+        name
+    };
+    let row = f.page("rich-menu-row").await;
+    assert!(row.contains("aria-checked=\"true\"") && row.contains("舊版"));
+    menus.lock().menus[0].definition["name"] = json!(name);
+
+    // Another service took over, and ours is left.
+    menus.add_foreign("shop", "<i>Shop</i>");
+    let row = f.page("rich-menu-row").await;
+    assert!(row.contains("aria-checked=\"false\"") && row.contains("&#60;i&#62;Shop"));
+    assert!(row.contains("還留著") && row.contains("value=\"shop\""));
+    menus.lock().other_tool = true;
+    menus.lock().default = None;
+    let row = f.page("rich-menu-row").await;
+    assert!(row.contains("其他工具") && row.contains("aria-checked=\"false\""));
 }

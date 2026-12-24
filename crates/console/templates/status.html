@@ -3,32 +3,54 @@
 {% block title %}狀態{% endblock %}
 {% block nav %}{% call macros::nav("status") %}{% endcall %}{% endblock %}
 {% block content %}
-<h1>狀態</h1>
 {% call macros::flash(flash) %}{% endcall %}
-<div id="status-live" data-live>
-{% if unfinished %}<p class="flash">還有設定沒有完成。<a href="setup">繼續設定</a></p>{% endif %}
-{% if !approvals.is_empty() %}
-<h2>等待你的決定</h2>
+{# What changes all the time is apart from the buttons, which stop working for a moment when their part changes. #}
+<div id="now-live" data-live>
+<ol class="route" aria-label="訊息經過的路線">{% for stop in route %}
+<li class="{{ stop.level }}">{% if stop.is_here %}{% call macros::pigeon() %}{% endcall %}{% endif %}<span class="dot" aria-hidden="true"></span><strong>{{ stop.name }}</strong><span class="state">{{ stop.text }}</span></li>{% endfor %}
+</ol>
+<div class="headline">
+<h1>{{ headline.title }}</h1>
+{% if !headline.text.is_empty() %}<p>{{ headline.text }}</p>{% endif %}
+{% if let Some(r) = running.as_ref() %}<p>{% if !r.lasted.is_empty() %}已執行 {{ r.lasted }}。{% endif %}{% if queued > 0 %}排隊中：{{ queued }} 則{% endif %}</p>
+{% else if queued > 0 %}<p>排隊中：{{ queued }} 則</p>{% endif %}
+</div>
+</div>
+{% if unfinished %}<p class="center"><a class="button" href="setup">繼續設定</a></p>{% endif %}
+<div id="approvals-live" data-live>
 {% for a in approvals %}
-<div class="card">
-<p>Agent 想使用 <strong>{{ a.tool }}</strong>：</p>
+<section class="card">
+<h2>想使用 {{ a.tool }}</h2>
 <pre>{{ a.input }}</pre>
 <form class="row" method="post" action="decide"><input type="hidden" name="id" value="{{ a.id }}">
 <button name="decision" value="allow">允許這一次</button><button class="danger" name="decision" value="deny">拒絕</button></form>
-</div>
+</section>
 {% endfor %}
-{% endif %}
-<h2>目前的工作</h2>
+</div>
+<div id="problems-live" data-live>
+{% for part in parts %}{% if part.is_problem() %}
+<section class="card">
+<h2>{{ part.name }}</h2>
+<p>{{ part.text }}</p>
+{% if !part.hint.is_empty() %}<p class="muted">{{ part.hint }}</p>{% endif %}
+{% if !part.item.is_empty() %}<p><a class="button" href="settings?open={{ part.item }}#{{ part.item }}">前往設定</a></p>{% endif %}
+</section>
+{% endif %}{% endfor %}
+</div>
+<div id="run-live" data-live>
 {% if let Some(r) = running.as_ref() %}
-<ul class="parts">{% call macros::run(r) %}{% endcall %}</ul>
+<section class="card">
+<h2>目前的工作</h2>
+<p><a class="prompt" href="run?id={{ r.id }}">{{ r.prompt }}</a></p>
 <form method="post" action="stop"><input type="hidden" name="run" value="{{ r.id }}"><button class="danger">停止這個工作</button></form>
-{% else %}<p>沒有執行中的工作。</p>{% endif %}
-{% if queued > 0 %}<p>排隊中：{{ queued }} 則</p>{% endif %}
+</section>
+{% endif %}
 </div>
-<div id="parts-live" data-live>
-<h2>連線</h2>
-<ul class="parts">{% for part in parts %}{% call macros::part(part) %}{% endcall %}{% endfor %}</ul>
 <h2>最近的工作</h2>
-{% if recent.is_empty() %}<p>還沒有紀錄。</p>{% else %}<ul class="parts">{% for r in recent %}{% call macros::run(r) %}{% endcall %}{% endfor %}</ul>{% endif %}
+<div id="recent-live" data-live>
+{% if recent.is_empty() %}<p class="muted">還沒有紀錄。從 LINE 傳送訊息後，會顯示在這裡。</p>{% else %}<ul class="runs card">{% for r in recent %}{% call macros::run(r) %}{% endcall %}{% endfor %}</ul>{% endif %}
 </div>
+<details class="card"><summary>連線細節</summary>
+<ul class="parts" id="parts-live" data-live>{% for part in parts %}{% call macros::part(part) %}{% endcall %}{% endfor %}</ul>
+</details>
 {% endblock %}

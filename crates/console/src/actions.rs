@@ -10,7 +10,7 @@ use axum::{
 };
 use homepigeon_broker::Push;
 use homepigeon_core::{agent::ApprovalId, sensitive::Sensitive};
-use homepigeon_engine::{AgentKind, PublicKind, Refused};
+use homepigeon_engine::{AgentKind, Field, PublicKind, Refused};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 
@@ -23,18 +23,49 @@ use crate::{
 type Console = State<Arc<Shared>>;
 type Session = Extension<SessionId>;
 
+/// What was sent, to fill it in again. Never a secret.
+#[derive(Default)]
+pub struct Typed {
+    input: String,
+    /// The only input that can be wrong, if the form has just one.
+    field: &'static str,
+    kind: String,
+    port: String,
+}
+
+impl From<String> for Typed {
+    fn from(input: String) -> Self {
+        Self {
+            input,
+            ..Self::default()
+        }
+    }
+}
+
+fn field_name(field: Field) -> &'static str {
+    match field {
+        Field::ChannelSecret => "channel_secret",
+        Field::AccessToken => "access_token",
+        Field::Url => "url",
+        Field::TunnelToken => "token",
+        Field::Port => "port",
+    }
+}
+
+/// `item` is the setting where the result is shown.
 pub fn finish(
     shared: &Shared,
     session: &SessionId,
+    item: &'static str,
     result: Result<impl Into<String>, Refused>,
-    input: String,
+    typed: Typed,
     page: &str,
 ) -> Response {
     let flash = match result {
         Ok(text) => Flash {
-            error: false,
             text: text.into(),
-            input: String::new(),
+            item,
+            ..Flash::default()
         },
         Err(error) => {
             if matches!(error, Refused::Store(_)) {
@@ -43,7 +74,15 @@ pub fn finish(
             Flash {
                 error: true,
                 text: error.to_string(),
-                input,
+                item,
+                field: match error {
+                    Refused::Field(field, _) => field_name(field),
+                    Refused::Invalid(_) => typed.field,
+                    Refused::NoKeychain | Refused::Store(_) => "",
+                },
+                input: typed.input,
+                kind: typed.kind,
+                port: typed.port,
             }
         }
     };
@@ -53,19 +92,27 @@ pub fn finish(
     Redirect::to(page).into_response()
 }
 
-/// Goes back to the setup, or to the settings when that is finished.
+/// Goes back to the setup, or to the same setting when that is finished.
 async fn finish_setting(
     shared: &Shared,
     session: &SessionId,
+    item: &'static str,
     result: Result<impl Into<String>, Refused>,
-    input: String,
+    typed: impl Into<Typed>,
 ) -> Response {
     let unfinished = match shared.engine.overview().await {
-        Ok(overview) => overview.next_step().is_some(),
+        Ok(overview) => overview.in_setup(),
         Err(_) => false,
     };
-    let page = if unfinished { "setup" } else { "settings" };
-    finish(shared, session, result, input, page)
+    let result = result.map(Into::into);
+    // The form is not needed any more once it did all there is to do.
+    let is_done = item != "public" && result.as_ref().is_ok_and(|text| !text.is_empty());
+    let page = match (unfinished, is_done) {
+        (true, _) => "setup".to_string(),
+        (false, true) => format!("settings#{item}"),
+        (false, false) => format!("settings?open={item}#{item}"),
+    };
+    finish(shared, session, item, result, typed.into(), &page)
 }
 
 #[derive(Deserialize)]
@@ -90,7 +137,14 @@ pub async fn environment(
             Ok(())
         }
     };
-    finish_setting(&shared, &session, result.map(|()| ""), String::new()).await
+    finish_setting(
+        &shared,
+        &session,
+        "agent",
+        result.map(|()| ""),
+        String::new(),
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -107,7 +161,14 @@ pub async fn choose_agent(
 ) -> Response {
     let kind = AgentKind::parse(&form.kind);
     let result = shared.engine.choose_agent(kind).await;
-    finish_setting(&shared, &session, result.map(|()| ""), String::new()).await
+    finish_setting(
+        &shared,
+        &session,
+        "agent",
+        result.map(|()| ""),
+        String::new(),
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -126,7 +187,14 @@ pub async fn sign_in(
         shared.engine.cancel_sign_in();
         Ok(())
     };
-    finish_setting(&shared, &session, result.map(|()| ""), String::new()).await
+    finish_setting(
+        &shared,
+        &session,
+        "agent",
+        result.map(|()| ""),
+        String::new(),
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -141,13 +209,18 @@ pub async fn agent(
     Extension(session): Session,
     Form(form): Form<AgentForm>,
 ) -> Response {
+    let typed = Typed {
+        input: form.program.clone(),
+        field: "program",
+        ..Typed::default()
+    };
     let result = if form.program.trim().is_empty() {
         shared.engine.check_agent().await.map(|()| "")
     } else {
         let set = shared.engine.set_agent(&form.program).await;
         set.map(|()| "已改用這個程式。")
     };
-    finish_setting(&shared, &session, result, form.program).await
+    finish_setting(&shared, &session, "agent", result, typed).await
 }
 
 #[derive(Deserialize)]
@@ -181,7 +254,12 @@ pub async fn working_dir(
         }
     };
     let result = result.map(|()| "已設定工作目錄。");
-    finish_setting(&shared, &session, result, form.path).await
+    let typed = Typed {
+        input: form.path,
+        field: "path",
+        ..Typed::default()
+    };
+    finish_setting(&shared, &session, "working-dir", result, typed).await
 }
 
 #[derive(Deserialize)]
@@ -202,7 +280,7 @@ pub async fn new_folder(
         utf8_percent_encode(show, NON_ALPHANUMERIC)
     );
     let result = created.map(|_| "已建立資料夾。");
-    finish(&shared, &session, result, form.name, &page)
+    finish(&shared, &session, "", result, form.name.into(), &page)
 }
 
 #[derive(Deserialize)]
@@ -222,7 +300,7 @@ pub async fn line(
     );
     let result = shared.engine.set_line(secret, token).await;
     let result = result.map(|account| format!("已連結官方帳號「{}」。", account.name));
-    finish_setting(&shared, &session, result, String::new()).await
+    finish_setting(&shared, &session, "line", result, String::new()).await
 }
 
 #[derive(Deserialize)]
@@ -250,7 +328,7 @@ pub async fn secrets_file(
         Err(error) => Err(error),
     };
     let result = result.map(|()| "憑證會存放在檔案中。請再填入一次 LINE 憑證。");
-    finish_setting(&shared, &session, result, String::new()).await
+    finish_setting(&shared, &session, "line", result, String::new()).await
 }
 
 #[derive(Deserialize)]
@@ -274,16 +352,25 @@ pub async fn public(
         form.port.trim().parse::<u16>(),
     ) {
         (Some(kind), Ok(port)) => shared.engine.set_public(kind, &form.url, token, port).await,
-        (_, Err(_)) => Err(Refused::Invalid("連接埠應為 0 到 65535 的數字。".into())),
+        (_, Err(_)) => Err(Refused::Field(
+            Field::Port,
+            "連接埠應為 0 到 65535 的數字。".into(),
+        )),
         (None, _) => Err(Refused::Invalid("請選擇公開網址的來源。".into())),
     };
     let result = result.map(|()| "已儲存，正在連線。");
-    finish_setting(&shared, &session, result, form.url).await
+    let typed = Typed {
+        input: form.url,
+        kind: form.kind,
+        port: form.port,
+        ..Typed::default()
+    };
+    finish_setting(&shared, &session, "public", result, typed).await
 }
 
 pub async fn cloudflared(State(shared): Console, Extension(session): Session) -> Response {
     let result = shared.engine.download_cloudflared().map(|()| "");
-    finish_setting(&shared, &session, result, String::new()).await
+    finish_setting(&shared, &session, "public", result, String::new()).await
 }
 
 #[derive(Deserialize)]
@@ -298,7 +385,7 @@ pub async fn replace_webhook(
 ) -> Response {
     let result = shared.engine.replace_webhook(form.current).await;
     let result = result.map(|()| "會改為使用這台電腦的網址。");
-    finish_setting(&shared, &session, result, String::new()).await
+    finish_setting(&shared, &session, "public", result, String::new()).await
 }
 
 #[derive(Deserialize)]
@@ -320,7 +407,7 @@ pub async fn pairing(
         let started = shared.engine.start_pairing(form.confirmed.is_some()).await;
         started.map(|()| "")
     };
-    finish_setting(&shared, &session, result, String::new()).await
+    finish_setting(&shared, &session, "pairing", result, String::new()).await
 }
 
 pub async fn unpair(
@@ -333,7 +420,7 @@ pub async fn unpair(
         Err(error) => Err(error),
     };
     let result = result.map(|()| "已解除配對，並停止對方的工作。");
-    finish_setting(&shared, &session, result, String::new()).await
+    finish_setting(&shared, &session, "pairing", result, String::new()).await
 }
 
 #[derive(Deserialize)]
@@ -349,7 +436,7 @@ pub async fn push(
     let push = Push::from_setting(Some(&form.push));
     let result = shared.engine.set_push(push).await;
     let result = result.map(|()| "已儲存通知設定。");
-    finish_setting(&shared, &session, result, String::new()).await
+    finish_setting(&shared, &session, "push", result, String::new()).await
 }
 
 #[derive(Deserialize)]
@@ -370,7 +457,14 @@ pub async fn autostart(
             "已關閉自動啟動。目前的 homepigeon 會繼續執行。"
         }
     });
-    finish(&shared, &session, result, String::new(), "settings")
+    finish(
+        &shared,
+        &session,
+        "autostart",
+        result,
+        Typed::default(),
+        "settings#autostart",
+    )
 }
 
 #[derive(Deserialize)]
@@ -394,7 +488,7 @@ pub async fn decide(
         )),
         Err(error) => Err(error),
     };
-    finish(&shared, &session, result, String::new(), "status")
+    finish(&shared, &session, "", result, Typed::default(), "status")
 }
 
 #[derive(Deserialize)]
@@ -412,7 +506,7 @@ pub async fn stop(
         Ok(false) => Ok("這個工作已經結束。"),
         Err(error) => Err(error),
     };
-    finish(&shared, &session, result, String::new(), "status")
+    finish(&shared, &session, "", result, Typed::default(), "status")
 }
 
 pub async fn erase_history(
@@ -425,5 +519,5 @@ pub async fn erase_history(
         Err(error) => Err(error),
     };
     let result = result.map(|()| "已刪除 homepigeon 保存的紀錄。");
-    finish(&shared, &session, result, String::new(), "history")
+    finish(&shared, &session, "", result, Typed::default(), "history")
 }

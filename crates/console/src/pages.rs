@@ -40,6 +40,19 @@ struct Part {
     text: String,
     /// What to do about it.
     hint: String,
+    station: Station,
+    /// The setting where it can be changed, or empty.
+    item: &'static str,
+}
+
+/// Where a message passes on its way, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Station {
+    Owner,
+    Account,
+    Url,
+    Computer,
+    Agent,
 }
 
 impl Part {
@@ -49,12 +62,23 @@ impl Part {
             level,
             text: text.into(),
             hint: String::new(),
+            station: Station::Agent,
+            item: "agent",
         }
     }
 
     fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = hint.into();
         self
+    }
+
+    fn at(mut self, station: Station, item: &'static str) -> Self {
+        (self.station, self.item) = (station, item);
+        self
+    }
+
+    fn is_problem(&self) -> bool {
+        matches!(self.level, "bad" | "todo")
     }
 }
 
@@ -159,10 +183,6 @@ impl Forms {
         public_parts(&self.o)
     }
 
-    fn has_kind(&self, kind: &str) -> bool {
-        self.o.public.kind.is_some_and(|k| k.as_str() == kind)
-    }
-
     /// The webhook of another service that is still set at LINE.
     fn foreign_webhook(&self) -> Option<String> {
         match &self.o.public_state {
@@ -197,13 +217,6 @@ impl Forms {
         }
     }
 
-    /// Quick tunnels come without any promise, so offer the other ways.
-    fn quick_fails(&self) -> bool {
-        self.has_kind("quick")
-            && matches!(&self.o.public_state, PublicState::Running { tunnel, .. }
-                if matches!(*tunnel.borrow(), TunnelStatus::Offline { .. }))
-    }
-
     fn pairing_code(&self) -> &str {
         self.o.pairing_code.as_ref().map_or("", |c| c.expose())
     }
@@ -227,8 +240,71 @@ impl Forms {
         }
     }
 
+    fn public_kind(&self) -> &str {
+        if self.flash.error && !self.flash.kind.is_empty() {
+            return &self.flash.kind;
+        }
+        self.o.public.kind.map_or("quick", PublicKind::as_str)
+    }
+
+    fn public_url(&self) -> &str {
+        self.flash.typed("public").unwrap_or(&self.o.public.url)
+    }
+
+    fn public_port(&self) -> String {
+        if self.flash.error && !self.flash.port.is_empty() {
+            return self.flash.port.clone();
+        }
+        self.o.public.port.to_string()
+    }
+
+    fn typed_program(&self) -> &str {
+        let current = self.o.agent_program.as_deref().unwrap_or_default();
+        self.flash.typed("agent").unwrap_or(current)
+    }
+
+    fn typed_dir(&self) -> &str {
+        let current = self.o.working_dir.as_deref().unwrap_or_default();
+        self.flash.typed("working-dir").unwrap_or(current)
+    }
+
+    /// What a setting is now, in one line.
+    fn value(&self, item: &str) -> Value {
+        let parts = all_parts(&self.o);
+        let mut own = parts.iter().filter(|part| part.item == item);
+        if let Some(part) = own.clone().find(|part| part.is_problem()) {
+            return Value(part.level, part.text.clone());
+        }
+        let Some(part) = own.next() else {
+            return Value("off", "尚未設定".into());
+        };
+        let text = match (item, part.level, &self.o.account) {
+            ("public", "ok", _) => format!("{}，已連線", kind_name(self.o.public.kind)),
+            ("public", "busy", _) => format!("{}，連線中", kind_name(self.o.public.kind)),
+            ("line", "ok", Some(account)) => {
+                format!("已連結「{}」（{}）", account.name, account.basic_id)
+            }
+            ("pairing", "ok", _) => "已配對一個 LINE 帳號".into(),
+            ("agent", "ok", _) => "已登入".into(),
+            _ => part.text.clone(),
+        };
+        Value(part.level, text)
+    }
+
     fn push_is(&self, push: &str) -> bool {
         self.o.push == Push::from_setting(Some(push))
+    }
+}
+
+/// The level as in [`Part`], and the text.
+struct Value(&'static str, String);
+
+fn kind_name(kind: Option<PublicKind>) -> &'static str {
+    match kind {
+        Some(PublicKind::Quick) => "臨時網址",
+        Some(PublicKind::Named) => "自己的 Cloudflare Tunnel",
+        Some(PublicKind::Own) => "自備網址",
+        None => "尚未設定",
     }
 }
 
@@ -308,30 +384,38 @@ fn environment_parts(o: &Overview) -> Vec<Part> {
 fn public_parts(o: &Overview) -> Vec<Part> {
     const URL: &str = "公開網址";
     const WEBHOOK: &str = "LINE webhook";
-    if let LineState::Problem(problem) = &o.line {
-        return vec![Part::new(URL, "off", "等待 LINE 啟動").hint(problem.clone())];
+    match &o.line {
+        LineState::Problem(problem) => {
+            let part = Part::new(URL, "off", "等待 LINE 啟動").hint(problem.clone());
+            return vec![part.at(Station::Url, "public")];
+        }
+        LineState::NoPort(problem) => {
+            return vec![Part::new(URL, "bad", problem.clone()).at(Station::Url, "public")];
+        }
+        LineState::NotConfigured | LineState::Starting | LineState::Running(_) => {}
     }
+    let url = |level, text: String| Part::new(URL, level, text).at(Station::Url, "public");
     let (tunnel, webhook) = match &o.public_state {
         PublicState::NotConfigured if o.public.kind.is_none() => {
-            return vec![Part::new(URL, "off", "尚未設定")];
+            return vec![url("off", "尚未設定".into())];
         }
-        PublicState::NotConfigured => return vec![Part::new(URL, "busy", "準備中")],
+        PublicState::NotConfigured => return vec![url("busy", "準備中".into())],
         PublicState::NeedsCloudflared => {
             return vec![
-                Part::new(URL, "bad", "這台電腦沒有 cloudflared")
+                url("bad", "這台電腦沒有 cloudflared".into())
                     .hint("請在公開網址的設定同意下載，或自行安裝。"),
             ];
         }
-        PublicState::Problem(problem) => return vec![Part::new(URL, "bad", problem.clone())],
+        PublicState::Problem(problem) => return vec![url("bad", problem.clone())],
         PublicState::Running {
             tunnel, webhook, ..
         } => (tunnel.borrow().clone(), webhook.borrow().clone()),
     };
     let tunnel = match tunnel {
-        TunnelStatus::Starting => Part::new(URL, "busy", "連線中，通常需要不到一分鐘"),
-        TunnelStatus::Online { public_url } => Part::new(URL, "ok", public_url),
+        TunnelStatus::Starting => url("busy", "連線中，通常需要不到一分鐘".into()),
+        TunnelStatus::Online { public_url } => url("ok", public_url),
         TunnelStatus::Offline { reason } => {
-            Part::new(URL, "bad", format!("離線：{reason}")).hint(match o.public.kind {
+            url("bad", format!("離線：{reason}")).hint(match o.public.kind {
                 Some(PublicKind::Quick) => {
                     "會自動重試。臨時網址不保證可用；如果一直連不上，請改用自己的 Cloudflare Tunnel 或自備網址。"
                         .to_string()
@@ -347,10 +431,12 @@ fn public_parts(o: &Overview) -> Vec<Part> {
             })
         }
     };
+    let needs_consent = matches!(webhook, LinkState::NeedsConsent { .. });
     let webhook = match webhook {
         LinkState::NoTunnel => Part::new(WEBHOOK, "off", "等待公開網址"),
         LinkState::Checking => Part::new(WEBHOOK, "busy", "請 LINE 測試連線中"),
         LinkState::NeedsConsent { .. } => {
+            // The consent is asked for there.
             Part::new(WEBHOOK, "bad", "官方帳號目前使用其他服務的 webhook")
                 .hint("請在公開網址的設定確認是否改用這台電腦。")
         }
@@ -361,7 +447,11 @@ fn public_parts(o: &Overview) -> Vec<Part> {
         }
         LinkState::Connected { webhook_url } => Part::new(WEBHOOK, "ok", webhook_url),
     };
-    vec![tunnel, webhook]
+    let item = match webhook.level {
+        "bad" if needs_consent => "public",
+        _ => "",
+    };
+    vec![tunnel, webhook.at(Station::Account, item)]
 }
 
 fn all_parts(o: &Overview) -> Vec<Part> {
@@ -371,32 +461,37 @@ fn all_parts(o: &Overview) -> Vec<Part> {
         let ready = matches!(o.agent, AgentState::Ready(_));
         parts.remove(usize::from(ready));
     }
-    parts.push(match &o.working_dir {
+    let dir = match &o.working_dir {
         None => Part::new("工作目錄", "off", "尚未選擇"),
         Some(dir) if o.working_dir_exists => Part::new("工作目錄", "ok", dir.clone()),
         Some(dir) => Part::new("工作目錄", "bad", format!("找不到 {dir}"))
             .hint("請在設定重新選擇，在那之前不會執行任何工作。"),
-    });
+    };
+    parts.push(dir.at(Station::Computer, "working-dir"));
     let account = o.account.as_ref().map(|a| a.name.as_str());
-    parts.push(match (&o.line, account) {
+    let line = match (&o.line, account) {
         (LineState::Problem(problem), _) => {
             Part::new("LINE", "bad", problem.clone()).hint("會自動重試。")
         }
+        (LineState::NoPort(_), _) => Part::new("LINE", "off", "等待連接埠"),
         (LineState::Running(_), Some(name)) => Part::new("LINE", "ok", name),
         (_, Some(name)) => Part::new("LINE", "busy", format!("{name}（啟動中）"))
             .hint("如果系統詢問是否允許存取金鑰，請選擇允許。"),
         (_, None) => Part::new("LINE", "off", "尚未設定"),
-    });
+    };
+    parts.push(line.at(Station::Account, "line"));
     parts.extend(public_parts(o));
-    parts.push(if o.paired {
+    let pairing = if o.paired {
         Part::new("配對", "ok", "已配對，只接受這個 LINE 帳號的訊息")
     } else {
         Part::new("配對", "off", "尚未配對，不接受任何人的訊息")
-    });
+    };
+    parts.push(pairing.at(Station::Owner, "pairing"));
     if o.push_quota_exhausted {
         parts.push(
             Part::new("通知", "bad", "官方帳號的訊息額度已用完")
-                .hint("結果仍會保留，在 LINE 點「查看結果」或傳送任何訊息即可取得。"),
+                .hint("結果仍會保留，在 LINE 點「查看結果」或傳送任何訊息即可取得。")
+                .at(Station::Account, "push"),
         );
     }
     parts
@@ -410,36 +505,164 @@ pub struct AppState {
     text: String,
 }
 
+/// What the owner most needs to know. The icon and the status page both say it.
+enum Now<'a> {
+    Misplaced,
+    Setup,
+    Approval,
+    Problem(&'a Part),
+    Connecting,
+    Working,
+    Connected,
+}
+
+impl<'a> Now<'a> {
+    fn new(o: &Overview, parts: &'a [Part]) -> Self {
+        if let Finding::Problem(_) = o.environment.place {
+            return Self::Misplaced;
+        }
+        if o.in_setup() {
+            return Self::Setup;
+        }
+        if !o.approvals.is_empty() {
+            return Self::Approval;
+        }
+        if let Some(part) = parts.iter().find(|part| part.is_problem()) {
+            return Self::Problem(part);
+        }
+        if parts.iter().any(|part| part.level == "busy") {
+            return Self::Connecting;
+        }
+        if o.running.is_some() {
+            Self::Working
+        } else {
+            Self::Connected
+        }
+    }
+}
+
 fn app_state(o: &Overview) -> AppState {
     let state = |level, text: String| AppState { level, text };
-    if let Finding::Problem(_) = o.environment.place {
-        return state("attention", "請先移到「應用程式」再開啟".into());
+    match Now::new(o, &all_parts(o)) {
+        Now::Misplaced => state("attention", MISPLACED.into()),
+        Now::Setup => state("setup", "需要完成設定".into()),
+        Now::Approval => state("attention", "有操作等待你決定".into()),
+        Now::Problem(part) => state("attention", format!("{}需要處理", part.name)),
+        Now::Connecting => state("busy", "連線中".into()),
+        Now::Working => state("ok", "正在處理訊息".into()),
+        Now::Connected => state("ok", "已連線".into()),
     }
-    if o.next_step().is_some() {
-        return state("setup", "需要完成設定".into());
-    }
-    if !o.approvals.is_empty() {
-        return state("attention", "有操作等待你決定".into());
-    }
-    let parts = all_parts(o);
-    if let Some(part) = parts
-        .iter()
-        .find(|part| matches!(part.level, "bad" | "todo"))
-    {
-        return state("attention", format!("{}需要處理", part.name));
-    }
-    if parts.iter().any(|part| part.level == "busy") {
-        return state("busy", "連線中".into());
-    }
-    state(
-        "ok",
-        if o.running.is_some() {
-            "正在處理訊息"
-        } else {
-            "已連線"
+}
+
+const MISPLACED: &str = "請先移到「應用程式」再開啟";
+
+/// The top of the status page.
+struct Headline {
+    title: String,
+    text: String,
+}
+
+fn headline(o: &Overview, parts: &[Part]) -> Headline {
+    let agent = name_of(o.agent_kind);
+    let (title, text) = match Now::new(o, parts) {
+        Now::Misplaced => (MISPLACED.into(), String::new()),
+        Now::Setup => ("還有設定沒有完成".into(), String::new()),
+        Now::Approval => (
+            format!("{agent} 等你決定"),
+            "決定之前不會執行這個操作，逾時就不執行。".into(),
+        ),
+        Now::Problem(part) => {
+            let title = match (part.item, part.station) {
+                ("push", _) => "官方帳號的訊息額度已用完",
+                (_, Station::Owner | Station::Account | Station::Url) => "現在收不到 LINE 的訊息",
+                (_, Station::Computer | Station::Agent) => "現在無法處理訊息",
+            };
+            (title.into(), String::new())
         }
-        .into(),
-    )
+        Now::Connecting => ("正在連線".into(), String::new()),
+        Now::Working => (format!("{agent} 正在處理"), String::new()),
+        Now::Connected => {
+            let account = o.account.as_ref().map_or("", |a| a.name.as_str());
+            let text = format!("從 LINE 傳給「{account}」，由 {agent} 回覆。");
+            ("已連線，等你傳訊息".into(), text)
+        }
+    };
+    Headline { title, text }
+}
+
+/// One station as shown on the way.
+struct Stop {
+    name: &'static str,
+    level: &'static str,
+    text: String,
+    /// The pigeon is here.
+    is_here: bool,
+}
+
+/// The way of a message. What only waits for an earlier part is no problem of
+/// its own, so that one cause does not mark several stations.
+fn route(o: &Overview, parts: &[Part]) -> Vec<Stop> {
+    let rank = |level: &str| match level {
+        "bad" | "todo" => 3,
+        "busy" => 2,
+        "ok" => 1,
+        _ => 0,
+    };
+    // At home, unless it works or cannot get past something.
+    let here = match Now::new(o, parts) {
+        Now::Approval | Now::Working => Station::Agent,
+        Now::Problem(part) => part.station,
+        _ => Station::Computer,
+    };
+    [
+        (Station::Owner, "你的 LINE"),
+        (Station::Account, "官方帳號"),
+        (Station::Url, "公開網址"),
+        (Station::Computer, "這台電腦"),
+        (Station::Agent, name_of(o.agent_kind)),
+    ]
+    .map(|(station, name)| {
+        let level = parts
+            .iter()
+            .filter(|part| part.station == station)
+            .map(|part| part.level)
+            .max_by_key(|level| rank(level))
+            .unwrap_or("off");
+        let text = match (level, station) {
+            ("bad" | "todo", Station::Url) if is_offline(o) => "離線",
+            ("bad" | "todo", _) => "需要處理",
+            ("busy", Station::Agent) if o.signing_in => "登入中",
+            ("busy", Station::Agent) => "檢查中",
+            ("busy", _) => "連線中",
+            ("ok", Station::Owner) => "已配對",
+            ("ok", Station::Account) => o.account.as_ref().map_or("", |a| a.name.as_str()),
+            ("ok", Station::Url) => kind_name(o.public.kind),
+            ("ok", Station::Computer) => o.working_dir.as_deref().map_or("", folder_name),
+            ("ok", Station::Agent) => "已登入",
+            (_, Station::Owner) => "尚未配對",
+            (_, Station::Account) if o.account.is_some() => "等待中",
+            (_, Station::Url) if o.public.kind.is_some() => "等待中",
+            _ => "尚未設定",
+        };
+        Stop {
+            name,
+            level: if level == "todo" { "bad" } else { level },
+            text: text.into(),
+            is_here: station == here,
+        }
+    })
+    .into()
+}
+
+fn is_offline(o: &Overview) -> bool {
+    matches!(&o.public_state, PublicState::Running { tunnel, .. }
+        if matches!(*tunnel.borrow(), TunnelStatus::Offline { .. }))
+}
+
+/// The last part of a path, which says enough when there is little room.
+fn folder_name(path: &str) -> &str {
+    let name = std::path::Path::new(path).file_name();
+    name.and_then(|name| name.to_str()).unwrap_or(path)
 }
 
 pub async fn app(State(shared): Console) -> Result<Json<AppState>, Failed> {
@@ -544,10 +767,23 @@ struct SetupPage {
     steps: Vec<(&'static str, &'static str)>,
 }
 
+impl SetupPage {
+    /// Whether the form with the wrong input is not on this page.
+    fn flash_on_top(&self) -> bool {
+        let item = match self.step {
+            "environment" => "agent",
+            step => step,
+        };
+        self.f.flash.field.is_empty() || self.f.flash.item != item
+    }
+}
+
 #[derive(Template)]
 #[template(path = "status.html")]
 struct StatusPage {
     flash: Flash,
+    headline: Headline,
+    route: Vec<Stop>,
     parts: Vec<Part>,
     unfinished: bool,
     running: Option<RunView>,
@@ -577,6 +813,8 @@ struct RunPage {
 #[template(path = "settings.html")]
 struct SettingsPage {
     f: Forms,
+    /// The setting that is unfolded.
+    open: String,
     autostart: AutostartState,
     /// Why it is not known.
     autostart_problem: String,
@@ -638,7 +876,7 @@ pub fn take_flash(shared: &Shared, session: &SessionId, headers: &HeaderMap) -> 
 
 pub async fn home(State(shared): Console) -> Result<Redirect, Failed> {
     let overview = shared.engine.overview().await?;
-    Ok(Redirect::to(if overview.next_step().is_some() {
+    Ok(Redirect::to(if overview.in_setup() {
         "setup"
     } else {
         "status"
@@ -694,10 +932,13 @@ pub async fn status(
 ) -> Result<Response, Failed> {
     let o = shared.engine.overview().await?;
     let recent = shared.engine.runs(None, 5).await?;
+    let parts = all_parts(&o);
     Ok(show(&StatusPage {
         flash: take_flash(&shared, &session, &headers),
-        parts: all_parts(&o),
-        unfinished: o.next_step().is_some(),
+        headline: headline(&o, &parts),
+        route: route(&o, &parts),
+        parts,
+        unfinished: o.in_setup(),
         running: o.running.as_ref().map(RunView::new),
         queued: o.queued,
         approvals: o
@@ -756,9 +997,16 @@ pub async fn run(State(shared): Console, Query(which): Query<Which>) -> Result<R
     }))
 }
 
+#[derive(Deserialize)]
+pub struct Unfolded {
+    #[serde(default)]
+    open: String,
+}
+
 pub async fn settings(
     State(shared): Console,
     Extension(session): Session,
+    Query(unfolded): Query<Unfolded>,
     headers: HeaderMap,
 ) -> Result<Response, Failed> {
     shared.engine.watch_agent();
@@ -767,6 +1015,7 @@ pub async fn settings(
     let (autostart, program) = shared.engine.autostart().await;
     Ok(show(&SettingsPage {
         f: Forms { o, flash },
+        open: unfolded.open,
         autostart_problem: autostart
             .as_ref()
             .map_or_else(|e| e.to_string(), |_| "".into()),

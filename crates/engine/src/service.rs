@@ -28,6 +28,8 @@ pub enum LineState {
     /// The webhook listens here.
     Running(SocketAddr),
     Problem(String),
+    /// The port of the webhook cannot be used.
+    NoPort(String),
 }
 
 struct Credentials {
@@ -50,11 +52,11 @@ impl Engine {
                     continue;
                 }
                 Ok(Some(credentials)) => self.serve(credentials, &mut changed, shutdown).await,
-                Err(error) => Some(error.to_string()),
+                Err(error) => Some(LineState::Problem(error.to_string())),
             };
             if let Some(problem) = problem {
-                tracing::warn!(problem, "the LINE channel does not run");
-                self.line.send_replace(LineState::Problem(problem));
+                tracing::warn!(?problem, "the LINE channel does not run");
+                self.line.send_replace(problem);
                 tokio::select! {
                     () = sleep(RETRY) => {}
                     _ = changed.changed() => {}
@@ -93,19 +95,19 @@ impl Engine {
         credentials: Credentials,
         changed: &mut watch::Receiver<()>,
         shutdown: &CancellationToken,
-    ) -> Option<String> {
+    ) -> Option<LineState> {
         let port = match self.public_settings().await {
             Ok(settings) => settings.port,
-            Err(error) => return Some(error.to_string()),
+            Err(error) => return Some(LineState::Problem(error.to_string())),
         };
         // Only reachable from this computer; the tunnel does the rest.
         let listener = match TcpListener::bind(("127.0.0.1", port)).await {
             Ok(listener) => listener,
             Err(error) => {
                 tracing::warn!(%error, port, "the webhook port cannot be used");
-                return Some(format!(
+                return Some(LineState::NoPort(format!(
                     "無法使用連接埠 {port}，可能已有其他程式在使用。請在公開網址的設定換一個。"
-                ));
+                )));
             }
         };
         let address = listener.local_addr().ok()?;
@@ -113,7 +115,7 @@ impl Engine {
             self.line_client(credentials.access_token.clone()),
             self.line_client(credentials.access_token),
         ) else {
-            return Some("無法準備連線到 LINE。".into());
+            return Some(LineState::Problem("無法準備連線到 LINE。".into()));
         };
         let channel = Arc::new(LineChannel::new(
             ChannelId::new("line"),
@@ -163,7 +165,7 @@ impl Engine {
         *lock(&self.broker) = None;
         receive.or(work).map(|error| {
             tracing::error!(error, "the LINE channel stopped");
-            "執行時發生內部錯誤，會自動重試。".to_string()
+            LineState::Problem("執行時發生內部錯誤，會自動重試。".into())
         })
     }
 }

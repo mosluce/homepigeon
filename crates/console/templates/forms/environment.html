@@ -8,9 +8,5 @@
 {% if f.may_skip() %}<button class="plain" name="action" value="skip">先略過</button>{% endif %}
 </div></form>{% endif %}
 </div>
-<details{% if f.flash.error && !f.flash.input.is_empty() %} open{% endif %}><summary>手動指定 {{ f.agent_name() }} 的位置</summary>
-<form method="post" action="agent">
-<label>{{ f.agent_command() }} 執行檔的絕對路徑<input type="text" name="program" required value="{% if f.flash.input.is_empty() %}{{ f.o.agent_program.as_deref().unwrap_or_default() }}{% else %}{{ f.flash.input }}{% endif %}"></label>
-<button>檢查並使用</button>
-</form></details>
+{% include "forms/program.html" %}
 <form method="post" action="choose-agent"><button class="plain" name="kind" value="">換一個 agent</button></form>

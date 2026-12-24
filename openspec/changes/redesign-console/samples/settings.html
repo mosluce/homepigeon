@@ -1,0 +1,99 @@
+<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>設定 4 你的分組</title><style>
+*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0;background:transparent}
+.tool{display:flex;flex-wrap:wrap;gap:8px 20px;margin:0 0 12px;font:13px/1.4 var(--font-sans,system-ui);color:var(--foreground,#171717)}
+.tool div{display:flex;gap:2px;align-items:center}.tool span{color:var(--muted-foreground,#666);margin-right:6px}
+.tool button{font:inherit;border:0;background:none;color:inherit;padding:5px 10px;border-radius:6px;cursor:pointer}
+.tool button:hover{background:var(--accent,#eee);color:var(--accent-foreground,#111)}
+.tool button[aria-pressed=true]{background:var(--primary,#171717);color:var(--primary-foreground,#fff)}
+.m{container-type:inline-size;border-radius:var(--radius,10px);overflow:hidden;background:var(--ground);color:var(--ink);min-height:600px;
+ font:15px/1.6 system-ui,"PingFang TC","Microsoft JhengHei","Noto Sans TC",sans-serif;-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
+.m.light{color-scheme:light}.m.dark{color-scheme:dark}
+.m [hidden]{display:none!important}
+.m h1,.m h2,.m h3,.m p,.m ul,.m ol{margin:0;padding:0}.m ul,.m ol{list-style:none}.m h1,.m h2{text-wrap:balance}
+.m a{color:inherit}.m button{font:inherit;font-weight:500;min-height:36px;padding:5px 14px;border-radius:7px;border:1px solid var(--edge);background:var(--face);color:var(--ink);cursor:pointer}
+.m button:hover{border-color:var(--ink2)}.m button:active{transform:scale(.98)}
+.m button.pri{background:var(--go);border-color:var(--go);color:var(--onGo)}.m button.pri:hover{filter:brightness(1.1)}
+.m button.bad{color:var(--stop)}.m button.bad:hover{border-color:var(--stop)}
+.m :focus-visible{outline:3px solid var(--go);outline-offset:2px}
+.m pre{margin:0;font:13px/1.6 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--sunk);padding:10px 12px;border-radius:7px}
+.m .row{display:flex;flex-wrap:wrap;gap:8px}.m .mu,.m small{color:var(--ink2);font-size:13px}
+.m .st{font-size:13px;font-weight:600;color:var(--ink2);white-space:nowrap}.m .st.bad{color:var(--stop)}.m .st.busy{color:var(--wait)}
+.m .body{display:grid;gap:12px;justify-items:start}.m form{display:grid;gap:10px;justify-items:start;width:100%}
+.m .opt{display:flex;gap:10px;align-items:baseline;cursor:pointer}.m .opt b{font-weight:500}.m .opt small{display:block}.m input{accent-color:var(--go)}
+.m .f{display:grid;gap:4px;width:100%;max-width:420px;font-size:14px}.m .f input{font:inherit;padding:7px 10px;border-radius:7px;border:1px solid var(--edge);background:var(--sunk);color:var(--ink);width:100%}.m .f .num{width:120px}
+.m .url,.m .tok{display:none}.m .pub:has([value=n]:checked) :is(.url,.tok),.m .pub:has([value=o]:checked) .url{display:grid}
+.m summary{cursor:pointer;list-style:none}.m summary::-webkit-details-marker{display:none}
+.m .set summary{display:flex;align-items:center;gap:12px;min-height:48px}.m .set .val{margin-left:auto;color:var(--ink2);text-align:right;overflow-wrap:anywhere}
+.m .set i{width:7px;height:7px;border:solid var(--ink2);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);flex:none;margin-top:-4px}.m .set[open] i{transform:rotate(225deg);margin-top:4px}
+.m .set .body{padding:4px 0 20px}.m .set b{font-weight:600}
+.m .jobs li{display:grid;grid-template-columns:1fr auto;gap:0 16px;padding:10px 0;border-top:1px solid var(--edge)}.m .jobs li:first-child{border:0}
+.m .jobs .p{text-decoration:none;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.m .jobs .p:hover{text-decoration:underline}.m .jobs .mu{grid-column:1}.m .jobs .st{grid-row:1;grid-column:2}
+.m .erase{margin-top:32px}.m .erase summary{color:var(--ink2);text-decoration:underline;text-underline-offset:3px}.m .erase[open]{display:block}.m .erase>*+*{margin-top:12px}
+@media(prefers-reduced-motion:reduce){.m *{animation:none!important;transition:none!important}}
+
+.m{--ground:light-dark(#e9f0f1,#13201f);--face:light-dark(#fff,#1c2c2a);--sunk:light-dark(#f1f5f5,#15211f);--ink:light-dark(#15302c,#e3eeeb);--ink2:light-dark(#50696a,#9db3af);--edge:light-dark(#cfdcdc,#30443f);--go:light-dark(#0b6b4f,#4cc79a);--onGo:light-dark(#fff,#0c231b);--stop:light-dark(#b3261e,#ff8f85);--wait:light-dark(#8a5a00,#f0b648)}
+.m header{display:flex;align-items:center;gap:8px;padding:16px 28px;font-weight:600}.m header .bird{width:22px;color:var(--go)}
+.m nav{margin-left:auto;display:flex;gap:4px}.m nav a{text-decoration:none;font-weight:500;padding:6px 12px;border-radius:7px;color:var(--ink2)}.m nav a:hover{color:var(--ink)}.m nav a[aria-current]{background:var(--face);color:var(--ink)}
+.m main{padding:20px 28px 40px}
+.route{display:grid;grid-template-columns:repeat(5,1fr);padding-top:58px!important;position:relative}
+.route li{position:relative;display:grid;justify-items:center;text-align:center;font-size:14px;padding:0 4px}
+.route li+li::before{content:"";position:absolute;top:7px;right:calc(50% + 12px);width:calc(100% - 24px);border-top:2px solid var(--go)}
+.route .dot{width:16px;height:16px;border-radius:50%;background:var(--go);margin-bottom:8px}
+.route .sv{font-size:13px;color:var(--ink2);line-height:1.4;overflow-wrap:anywhere}.route .sv.bad{color:var(--stop);font-weight:600}
+.rw{position:relative}.fly{position:absolute;top:0;width:20%;display:grid;justify-items:center;color:var(--go);transition:left .5s cubic-bezier(.23,1,.32,1)}.fly .bird{width:46px}
+[data-state=ok] .fly{left:60%}[data-state=run] .fly,[data-state=ask] .fly{left:80%}[data-state=bad] .fly{left:30%;color:var(--stop)}[data-state=ask] .fly{color:var(--wait)}
+[data-state=ask] .s-agent .dot{background:var(--wait)}
+[data-state=bad] .s-url .dot{background:var(--ground);border:3px solid var(--stop)}[data-state=bad] .s-url::before{border-top:2px dashed var(--stop)!important}
+[data-state=run] .s-agent::before{background:none}
+.say{margin:28px 0 20px;text-align:center}.say h1{font-size:26px;line-height:1.35;font-weight:650;letter-spacing:-.01em}.say p{color:var(--ink2);max-width:46ch;margin:4px auto 0;text-wrap:pretty}
+.act{background:var(--face);border-radius:12px;padding:20px;display:grid;gap:14px;margin-bottom:28px}
+.act .job{font-weight:500}.sec{background:var(--face);border-radius:12px;padding:8px 20px;margin:8px 0 24px}
+.m h2{font-size:15px;font-weight:600}.m .pt{font-size:26px;font-weight:650;margin-bottom:20px}
+.leg{display:grid;grid-template-columns:150px 1fr;gap:20px;position:relative;padding-bottom:20px}.leg::before{content:"";position:absolute;left:7px;top:30px;bottom:-14px;border-left:2px solid var(--go)}.leg.end::before{display:none}
+.leg h2{display:flex;gap:10px;align-items:center;height:48px}.leg h2::before{content:"";width:16px;height:16px;border-radius:50%;background:var(--go);flex:none}[data-state=bad] .leg.u h2::before{background:var(--ground);border:3px solid var(--stop)}.leg .sec{margin:0;padding:0 18px}.set+.set{border-top:1px solid var(--edge)}
+@container(max-width:560px){.m main,.m header{padding-inline:16px}.route{grid-template-columns:1fr;padding-top:0!important;gap:14px}.route li{grid-template-columns:16px 1fr auto;justify-items:start;gap:10px;text-align:left}.route .dot{margin-top:4px}.route li+li::before{top:-26px;left:11px;right:auto;width:0;height:26px;border-top:0;border-left:2px solid var(--go)}.fly{display:none}.leg{grid-template-columns:1fr;gap:0}.leg::before{display:none}.route .sv{text-align:right}}
+
+.m .sw{width:46px;height:28px;min-height:0;padding:0;border-radius:14px;background:var(--ink2);border:0;position:relative;flex:none;display:block}.m .sw span{position:absolute;left:3px;top:3px;width:22px;height:22px;border-radius:50%;background:light-dark(#fff,#13201f);transition:transform .15s}.m .sw[aria-checked=true]{background:var(--go)}.m .sw[aria-checked=true] span{transform:translateX(18px)}
+.m select{font:inherit;min-height:36px;max-width:100%;padding:4px 8px;border-radius:7px;border:1px solid var(--edge);background-color:var(--face);color:var(--ink)}
+.ask2{background:light-dark(#fff3d9,#3b2f14);border-radius:8px;padding:14px 16px;display:grid;gap:8px;width:100%}.ask2.r{background:light-dark(#fbe9e7,#43201d)}
+.er{color:var(--stop);font-weight:500}.m .f:has(.er:not([hidden])) input{border-color:var(--stop)}
+.help summary{color:var(--ink2);text-decoration:underline;text-underline-offset:3px}.m .help ol{list-style:decimal;padding:8px 0 0 20px}
+.m .cut{border-top:1px solid var(--edge);padding-top:14px}
+.prev{display:grid;grid-template-columns:repeat(3,1fr);width:100%;max-width:330px;border:1px solid var(--edge);border-radius:8px;background:#f5f6f8;color:#1c2126;font-size:13px;font-weight:600;text-align:center;padding:10px 0}.prev span+span{border-left:1px solid #ccd}.prev i{display:grid;place-items:center;width:28px;height:28px;border-radius:7px;margin:0 auto 4px;color:#fff;font-style:normal;background:#0d5f6b}.prev .i2{background:#b3261e;border-radius:50%;font-size:11px}.prev .i3{background:#2f4d8f}
+.m .toast{font-size:13px;color:var(--go);font-weight:500}
+.tx{min-width:0}.tx b{font-weight:600;display:block}.tx small{display:block;overflow-wrap:anywhere}
+
+.r1{display:flex;align-items:center;gap:16px;min-height:62px;padding:9px 0}.r1 .ct,.r1 .lk{margin-left:auto;flex:none}.lk{color:var(--go);font-weight:500;padding:6px 0}.r2[open] .lk{font-size:0}.r2[open] .lk::after{content:"收合";font-size:15px}
+.sec>.r1+.r1,.sec>.ask2+.r1,.sec>.r2+.r2,.sec>.r2+.r1{border-top:1px solid var(--edge)}.sec{padding:4px 20px!important}.r2 .body{padding:4px 0 20px}.m .pt{margin-bottom:16px}.ask2[data-consent]{margin:0 0 14px}
+@container(max-width:560px){.r1:has(select){flex-wrap:wrap;gap:6px}.r1:has(select) .ct{margin-left:0}}.m main h2{font-size:17px;margin-top:4px}.use{font-size:13px;font-weight:600;color:var(--go)}</style></head><body><div class="tool"><div role="group" aria-label="情境"><span>情境</span><button data-k="s" data-x="ok">正常</button><button data-k="s" data-x="bad">斷線</button><button data-k="s" data-x="menu">已有別的圖文選單</button><button data-k="s" data-x="err">儲存失敗</button></div><div role="group" aria-label="外觀"><span>外觀</span><button data-k="t" data-x="">跟隨</button><button data-k="t" data-x="light">淺色</button><button data-k="t" data-x="dark">深色</button></div></div><div class="m"><header><svg class="bird" viewBox="3 4 56 56" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M57 21.5 L50.6 18.2 C49.6 12.6 45.2 9 39.8 9 C33.4 9 29 13.6 28.2 19.6 C27.4 25 23.6 28.6 18.6 32.6 L4.4 45.2 C3 46.6 3.8 48.8 5.8 48.8 L18.4 47.6 C22 51.6 27 53.6 32.6 53.6 C44 53.6 51.4 45.4 51.4 34.6 C51.4 30.6 50.8 27.6 50.6 24.8 Z M43.2 15.4 a2.5 2.5 0 1 0 0.01 0 Z M17.5 43.4 C27 43.6 35.6 39.4 39.4 30.2 L42.6 31.6 C38.4 42.2 28.6 47.2 18 46.9 Z"/></svg>homepigeon<nav aria-label="主選單"><a href="#">狀態</a><a href="#">紀錄</a><a href="#" aria-current="page">設定</a></nav></header><main><h1 class="pt">設定</h1><h2>一般</h2><div class="sec"><details class="r2"><summary class="r1"><div class="tx"><b>工作目錄</b><small>~/homepigeon-work</small></div><span class="lk">更換</span></summary><div class="body"><p>Agent 會在這個資料夾裡工作。建議使用專用資料夾，不要選整個家目錄。</p><button>瀏覽資料夾…</button></div></details><details class="r2" data-pub><summary class="r1"><div class="tx"><b>公開網址</b><small><span data-when="ok menu err">臨時網址，已連線</span><span class="er" data-when="bad">臨時網址，離線</span></small></div><span class="lk">變更</span></summary><div class="body"><div class="ask2 r" data-when="bad"><b>離線，收不到 LINE 的訊息</b><p>會自動重試。臨時網址不保證可用；如果一直連不上，請改用自己的 Cloudflare Tunnel 或自備網址。</p></div><p>LINE 需要一個公開網址，才能把訊息送到這台電腦。這個主控台不會公開。</p>
+<form class="pub"><label class="opt"><input type="radio" name="k" value="q" checked><span><b>臨時網址</b><small>適合試用。不需要帳號，每次啟動都會更換，不保證可用。</small></span></label>
+<label class="opt"><input type="radio" name="k" value="n"><span><b>自己的 Cloudflare Tunnel</b><small>適合長期使用。網址固定，需要 Cloudflare 帳號與網域。</small></span></label>
+<label class="opt"><input type="radio" name="k" value="o"><span><b>自備網址</b><small>已經有反向代理或其他 tunnel 時使用。</small></span></label>
+<label class="f url">公開網址<input type="url" placeholder="https://bot.example.com"><span class="er" data-when="err">沒有儲存。網址的格式應為 https://bot.example.com。</span></label>
+<label class="f tok">Tunnel token<input type="password"></label>
+<label class="f">本機連接埠<input class="num" type="number" value="8787"></label>
+<button class="pri">儲存並重新連線</button></form></div></details><div class="r1"><div class="tx"><b>自動啟動</b><small>登入這台電腦時，在背景啟動 homepigeon</small></div><div class="ct"><button class="sw" role="switch" aria-checked="true" aria-label="自動啟動" data-sw=""><span></span></button></div></div></div><h2>Agents</h2><div class="sec"><details class="r2"><summary class="r1"><div class="tx"><b>Claude Code <span class="use">使用中</span></b><small>已登入</small></div><span class="lk">查看</span></summary><div class="body"><p>程式位置：<code>/usr/local/bin/claude</code></p><div class="row"><button>重新檢查</button><button>手動指定位置</button></div></div></details><details class="r2"><summary class="r1"><div class="tx"><b>Codex</b><small>OpenAI</small></div><span class="lk">改用</span></summary><div class="body"><p>改用 Codex 後，之後的訊息會開始新的對話。還沒安裝或登入的話，會接著帶你完成。</p><button class="pri">改用 Codex</button></div></details></div><h2>LINE</h2><div class="sec"><details class="r2"><summary class="r1"><div class="tx"><b>憑證</b><small>已連結「我的小鴿子」（@000demo）</small></div><span class="lk">更換</span></summary><div class="body"><form><details class="help"><summary>這兩個值在哪裡？</summary><ol><li>在 LINE Developers Console 開啟官方帳號的 Messaging API channel。</li><li>從 Basic settings 分頁複製 Channel secret。</li><li>從 Messaging API 分頁最下方發行並複製 Channel access token（long-lived）。</li></ol></details>
+<label class="f">Channel secret<input type="password" placeholder="••••••••（已儲存）"></label><label class="f">Channel access token<input type="password" placeholder="••••••••（已儲存）"></label><p class="mu">改用另一個官方帳號時，會解除目前的配對。</p><button class="pri">驗證並儲存</button></form></div></details><details class="r2"><summary class="r1"><div class="tx"><b>配對</b><small>已配對一個 LINE 帳號</small></div><span class="lk">變更</span></summary><div class="body"><p>只有配對的 LINE 帳號能使用這台電腦上的 agent。</p><form><label class="opt"><input type="checkbox"><span>更換帳號：新帳號配對成功後，目前的帳號會立即失去權限</span></label><button>產生配對碼</button></form>
+<form class="cut"><label class="opt"><input type="checkbox"><span>解除配對：停止執行中的工作，並拒絕所有人的訊息</span></label><button class="bad">解除配對</button></form></div></details><div class="r1"><div class="tx"><b>圖文選單</b><small>在 LINE 聊天室下方顯示「新對話、停止、狀態」三個按鈕</small></div><div class="ct"><span data-when="ok bad err"><button class="sw" role="switch" aria-checked="true" aria-label="圖文選單" data-sw="m"><span></span></button></span><span data-when="menu"><button class="sw" role="switch" aria-checked="false" aria-label="圖文選單" data-sw="consent"><span></span></button></span></div></div><div class="ask2" data-consent hidden><b>官方帳號正在使用其他服務的圖文選單「冬季活動」</b><p>啟用後，所有人看到的會改成 homepigeon 的選單。原本的不會被刪除，關閉後會換回來。</p><div class="row"><button class="pri" data-yes>改用 homepigeon 的選單</button><button data-no>保留原本的</button></div></div><div class="r1"><div class="tx"><b>主動通知</b><small>會消耗官方帳號的訊息額度，超過方案額度可能產生費用</small></div><div class="ct"><select aria-label="主動通知"><option>關閉</option><option selected>只通知權限請求</option><option>通知權限請求與結果</option></select></div></div></div></main></div><script>
+const m=document.querySelector('.m');const st={s:'ok',v:'status',t:''};
+location.hash.slice(1).split('&').forEach(p=>{const[k,v]=p.split('=');if(v)st[k]=v});
+function draw(){m.dataset.state=st.s;m.dataset.v=st.v;m.classList.toggle('light',st.t==='light');m.classList.toggle('dark',st.t==='dark');
+m.querySelectorAll('[data-when]').forEach(e=>e.hidden=!e.dataset.when.split(' ').includes(st.s));
+m.querySelectorAll('[data-show]').forEach(e=>e.hidden=!e.dataset.show.split(' ').includes(st.v));
+m.querySelectorAll('a[data-view]').forEach(e=>e.dataset.view===st.v?e.setAttribute('aria-current','page'):e.removeAttribute('aria-current'));
+document.querySelectorAll('.tool button').forEach(b=>b.setAttribute('aria-pressed',st[b.dataset.k]===b.dataset.x))}
+document.addEventListener('click',e=>{const b=e.target.closest('.tool button,[data-go],[data-view],a');if(!b)return;
+if(b.tagName==='A')e.preventDefault();if(b.dataset.k)st[b.dataset.k]=b.dataset.x;if(b.dataset.go){st.s=b.dataset.go}if(b.dataset.view)st.v=b.dataset.view;if(b.dataset.pane){m.querySelectorAll('[data-body]').forEach(x=>x.hidden=x.dataset.body!==b.dataset.pane);m.querySelectorAll('[data-pane]').forEach(x=>x.dataset.pane===b.dataset.pane?x.setAttribute('aria-current','true'):x.removeAttribute('aria-current'))}draw()});
+document.addEventListener('submit',e=>e.preventDefault());draw();
+
+const go={bad:'public',err:'public',menu:'menu',ok:'menu'};
+function pick(n){const b=m.querySelector('[data-pane~="'+n+'"]');if(b&&b.getAttribute('aria-current')!=='true')b.click()}
+function hook(){m.querySelectorAll('[data-consent]').forEach(e=>e.hidden=true);m.querySelectorAll('[data-sw=consent]').forEach(b=>b.setAttribute('aria-checked','false'));
+if(st.s==='err'){m.querySelectorAll('[value=n]').forEach(e=>e.checked=true);m.querySelectorAll('.url input').forEach(e=>e.value='bot.example.com')}else{m.querySelectorAll('[value=q]').forEach(e=>e.checked=true)}
+m.querySelectorAll('details[data-pub]').forEach(e=>e.open=st.s==='err'||st.s==='bad');pick(go[st.s])}
+document.addEventListener('click',e=>{const s=e.target.closest('.sw');if(s){if(s.dataset.sw==='consent'&&s.getAttribute('aria-checked')==='false'){m.querySelectorAll('[data-consent]').forEach(x=>x.hidden=false)}else s.setAttribute('aria-checked',s.getAttribute('aria-checked')!=='true')}
+if(e.target.closest('[data-yes]')){m.querySelectorAll('[data-sw=consent]').forEach(b=>b.setAttribute('aria-checked','true'))}
+if(e.target.closest('[data-yes],[data-no]'))m.querySelectorAll('[data-consent]').forEach(x=>x.hidden=true);
+if(e.target.closest('.tool [data-k=s]'))hook()});hook();
+const q=m.querySelector('[data-q]');if(q)q.addEventListener('input',()=>{const t=q.value.trim().toLowerCase();let n=0,f;m.querySelectorAll('.ix a').forEach(a=>{const y=!t||a.dataset.words.toLowerCase().includes(t);a.hidden=!y;if(y){n++;f=f||a}});m.querySelector('[data-none]').hidden=n>0;if(t&&f)pick(f.dataset.pane)});
+</script></body></html>
