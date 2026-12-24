@@ -1,7 +1,6 @@
-{% if f.o.agents.len() > 1 %}<form method="post" action="answer">
-<label>由哪一個 agent 回覆<select name="agent">{% for agent in f.o.agents %}
-<option value="{{ agent.id }}"{% if f.answers(agent) %} selected{% endif %}>{{ agent.name }}（{{ f.kind_name(agent) }}）</option>{% endfor %}
-</select></label>
+{% if f.choices.len() > 1 %}<form method="post" action="answer"><input type="hidden" name="account" value="{{ a.line.id() }}">
+<p>由哪一個 agent 回覆</p>
+{% include "forms/choices.html" %}
 <p class="muted">更換後會開始新的對話，換回來也不會接續先前的對話。不需要重新配對。</p>
 <button>更換 agent</button></form>
-{% else if let Some(agent) = f.o.agent.as_ref() %}<p>由「{{ agent.name }}」回覆。</p>{% endif %}
+{% else if let Some(agent) = a.line.agent.as_ref() %}<p>由「{{ agent.name }}」回覆。需要其他 agent 時，請先在<a href="settings">設定</a>新增。</p>{% endif %}

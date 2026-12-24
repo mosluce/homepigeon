@@ -4,9 +4,11 @@
 //! session, and a session only starts with a one-time link that the
 //! `homepigeon open` command asks for with a key from the data directory.
 
+mod accounts;
 mod actions;
 mod auth;
 mod pages;
+mod parts;
 mod rich_menu;
 
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
@@ -90,6 +92,8 @@ fn router(shared: Arc<Shared>, shutdown: CancellationToken) -> Router {
         .route("/settings", get(pages::settings))
         .route("/folders", get(pages::folders))
         .route("/agent", get(pages::agent))
+        .route("/account", get(accounts::page))
+        .route("/add-account", get(accounts::add))
         .route("/rich-menu", get(rich_menu::page).post(rich_menu::change))
         .route("/style.css", get(async move || (css, STYLE)))
         .route("/live.js", get(async move || (js, SCRIPT)))
@@ -107,18 +111,19 @@ fn router(shared: Arc<Shared>, shutdown: CancellationToken) -> Router {
         .route("/choose-agent", post(actions::choose_agent))
         .route("/sign-in", post(actions::sign_in))
         .route("/platform", post(actions::platform))
-        .route("/answer", post(actions::answer))
+        .route("/answer", post(accounts::answer))
         .route("/remove-agent", post(actions::remove_agent))
         .route("/working-dir", post(actions::working_dir))
         .route("/new-folder", post(actions::new_folder))
-        .route("/line", post(actions::line))
+        .route("/line", post(accounts::line))
         .route("/secrets-file", post(actions::secrets_file))
         .route("/public", post(actions::public))
         .route("/cloudflared", post(actions::cloudflared))
-        .route("/replace-webhook", post(actions::replace_webhook))
-        .route("/pairing", post(actions::pairing))
-        .route("/unpair", post(actions::unpair))
-        .route("/push", post(actions::push))
+        .route("/replace-webhook", post(accounts::replace_webhook))
+        .route("/pairing", post(accounts::pairing))
+        .route("/unpair", post(accounts::unpair))
+        .route("/push", post(accounts::push))
+        .route("/remove-account", post(accounts::remove))
         .route("/autostart", post(actions::autostart))
         .route("/decide", post(actions::decide))
         .route("/stop", post(actions::stop))

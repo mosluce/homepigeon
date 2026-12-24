@@ -34,16 +34,17 @@ pub enum Queueing {
 }
 
 impl Store {
-    /// The oldest event that nothing has handled yet. It stays first in line
-    /// until it is finished, answered or queued.
-    pub fn next_event(&self) -> Result<Option<StoredEvent>> {
+    /// The oldest event of the channel that nothing has handled yet. It stays
+    /// first in line until it is finished, answered or queued.
+    pub fn next_event(&self, channel: &ChannelId) -> Result<Option<StoredEvent>> {
         Ok(self
             .connection()
             .query_row(
                 "SELECT id, event_id, channel_id, sender_id, chat_id, occurred_at,
                         reply_token, kind, body, received_at
-                 FROM events WHERE processed_at IS NULL ORDER BY id LIMIT 1",
-                [],
+                 FROM events WHERE processed_at IS NULL AND channel_id = ?1
+                 ORDER BY id LIMIT 1",
+                [channel.as_str()],
                 |row| {
                     let kind: String = row.get(7)?;
                     let body = Sensitive::new(row.get::<_, Option<String>>(8)?.unwrap_or_default());
@@ -90,8 +91,8 @@ impl Store {
 
     /// Marks an event as handled and queues its run in one step, so a crash
     /// can neither lose the run nor queue it twice. It belongs to the agent that
-    /// answers in the channel now. If other work goes first,
-    /// `notice` is left in the outbox.
+    /// answers in the channel now. If other work there goes first, `notice` is
+    /// left in the outbox.
     pub fn queue_run(&self, event: i64, limit: u32, notice: &str) -> Result<Queueing> {
         let now = unix_millis(SystemTime::now());
         let mut connection = self.connection();
@@ -99,8 +100,9 @@ impl Store {
         let (queued, running): (u32, u32) = transaction.query_row(
             "SELECT count(*) FILTER (WHERE state = 'queued'),
                     count(*) FILTER (WHERE state = 'running')
-             FROM runs WHERE state IN ('queued', 'running')",
-            [],
+             FROM runs WHERE state IN ('queued', 'running')
+                         AND channel_id = (SELECT channel_id FROM events WHERE id = ?1)",
+            [event],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         if !mark_handled(&transaction, event)? {
@@ -126,17 +128,20 @@ impl Store {
         Ok(Queueing::Queued(run))
     }
 
-    /// Call once at startup, before handling events. Gives up on messages that
-    /// were waiting for longer than `max_age`, and leaves `notice` in the
-    /// outbox for each so that the owner learns about it. Returns their number.
+    /// Call once at startup, before handling events. Gives up on messages of
+    /// the channel that were waiting for longer than `max_age`, and leaves
+    /// `notice` in the outbox for each so that the owner learns about it.
+    /// Returns their number.
     pub fn expire_waiting(
         &self,
+        channel: &ChannelId,
         now: SystemTime,
         max_age: Duration,
         notice: &str,
     ) -> Result<usize> {
         let now = unix_millis(now);
         let before = now.saturating_sub(millis(max_age));
+        let channel = channel.as_str();
         let mut connection = self.connection();
         let transaction = connection.transaction()?;
         transaction.execute(
@@ -145,32 +150,34 @@ impl Store {
                     (SELECT agent_id FROM channel_agents
                      WHERE channel_agents.channel_id = events.channel_id)
              FROM events
-             WHERE processed_at IS NULL AND kind = 'text' AND occurred_at < ?2",
-            params![now, before],
+             WHERE processed_at IS NULL AND kind = 'text' AND occurred_at < ?2
+                   AND channel_id = ?3",
+            params![now, before, channel],
         )?;
         transaction.execute(
-            "UPDATE events SET processed_at = ?1 WHERE processed_at IS NULL AND occurred_at < ?2",
-            params![now, before],
+            "UPDATE events SET processed_at = ?1
+             WHERE processed_at IS NULL AND occurred_at < ?2 AND channel_id = ?3",
+            params![now, before, channel],
         )?;
         // Its place in the queue does not matter any more.
         transaction.execute(
             "DELETE FROM outbox WHERE state = 'pending' AND run_id IN
-                 (SELECT id FROM runs WHERE state = 'queued'
+                 (SELECT id FROM runs WHERE state = 'queued' AND channel_id = ?2
                   AND event_id IN (SELECT id FROM events WHERE occurred_at < ?1))",
-            [before],
+            params![before, channel],
         )?;
-        const WAITING: &str = "state = 'queued'
+        const WAITING: &str = "state = 'queued' AND channel_id = ?3
              AND event_id IN (SELECT id FROM events WHERE occurred_at < ?2)";
         transaction.execute(
             &format!(
                 "INSERT INTO outbox (run_id, channel_id, chat_id, body, created_at)
-                 SELECT id, channel_id, chat_id, ?3, ?1 FROM runs WHERE {WAITING} ORDER BY event_id"
+                 SELECT id, channel_id, chat_id, ?4, ?1 FROM runs WHERE {WAITING} ORDER BY event_id"
             ),
-            params![now, before, notice],
+            params![now, before, channel, notice],
         )?;
         let expired = transaction.execute(
             &format!("UPDATE runs SET state = 'expired', finished_at = ?1 WHERE {WAITING}"),
-            params![now, before],
+            params![now, before, channel],
         )?;
         transaction.commit()?;
         Ok(expired)

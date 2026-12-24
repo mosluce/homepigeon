@@ -13,14 +13,13 @@ use std::{
 use async_trait::async_trait;
 use homepigeon_agent_claude::ClaudeAgent;
 use homepigeon_agent_codex::CodexAgent;
-use homepigeon_core::{
-    agent::{Agent, AgentError, AgentInfo, Platforms, RunHost, RunOutcome, RunRequest},
-    channel::ChannelId,
+use homepigeon_core::agent::{
+    Agent, AgentError, AgentInfo, Platforms, RunHost, RunOutcome, RunRequest,
 };
 use homepigeon_store::{Store, StoreError};
 use tokio_util::sync::CancellationToken;
 
-use crate::{Engine, LINE_CHANNEL, Refused, blocking, lock, settings::unquote};
+use crate::{Engine, Refused, blocking, lock, settings::unquote};
 
 /// What the setup is about, before there is an agent.
 pub(crate) const AGENT_KIND: &str = "agent_kind";
@@ -99,9 +98,14 @@ impl AgentKind {
     }
 }
 
-/// The kind that answers, or that the owner chose in the setup.
+/// The kind that the setup is about: the one that answers in the first account,
+/// or that will, or that the owner chose.
 pub(crate) fn active_kind(store: &Store) -> Result<Option<AgentKind>, StoreError> {
-    let kind = match store.channel_agent(&ChannelId::new(LINE_CHANNEL))? {
+    let answers = match store.line_accounts()?.first() {
+        Some(account) => store.channel_agent(&account.channel)?,
+        None => store.agents()?.into_iter().next(),
+    };
+    let kind = match answers {
         Some(agent) => Some(agent.kind),
         None => store.setting(AGENT_KIND)?,
     };
@@ -408,12 +412,7 @@ impl Engine {
     /// The first step of the setup. `None` takes the choice back. Nothing is
     /// checked before there is one.
     pub async fn choose_agent(&self, kind: Option<AgentKind>) -> Result<(), Refused> {
-        let line = ChannelId::new(LINE_CHANNEL);
-        if self
-            .db(move |store| store.channel_agent(&line))
-            .await?
-            .is_some()
-        {
+        if !self.db(Store::agents).await?.is_empty() {
             return Err(Refused::invalid("已經有 agent，請在設定新增或更換。"));
         }
         if let Some(before) = self.db(active_kind).await?
@@ -491,7 +490,7 @@ impl Engine {
         self.programs.of(kind).cancel_sign_in();
     }
 
-    /// Whether the program works that answers, or that the setup is about.
+    /// Whether the program works that the setup is about.
     pub(crate) async fn is_agent_ready(&self) -> Result<bool, Refused> {
         let kind = self.db(active_kind).await?;
         Ok(kind.is_some_and(|kind| self.programs.of(kind).is_ready()))

@@ -9,5 +9,5 @@
 </div></form>{% endif %}
 </div>
 {% if let Some(p) = f.platform() %}{% include "forms/program.html" %}{% endif %}
-{% if f.o.agent.is_some() %}<p><a href="settings">改由其他 agent 回覆</a></p>
+{% if !f.o.agents.is_empty() %}<p><a href="settings">改由其他 agent 回覆</a></p>
 {% else %}<form method="post" action="choose-agent"><button class="plain" name="kind" value="">換一個 agent</button></form>{% endif %}

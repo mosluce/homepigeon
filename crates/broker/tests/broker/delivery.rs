@@ -1,10 +1,11 @@
 use std::collections::HashSet;
 
-use homepigeon_broker::{PUSH, PUSH_QUOTA_EXHAUSTED, Push};
+use homepigeon_broker::Push;
 use homepigeon_core::{
     channel::{Outbound, SendError},
     testing::Sent,
 };
+use homepigeon_store::Note;
 
 use super::*;
 
@@ -291,7 +292,9 @@ async fn results_are_pushed_only_if_the_owner_wants_that() {
         (Push::Approvals, 0),
         (Push::ApprovalsAndResults, 1),
     ] {
-        f.store.set_setting(PUSH, push.as_setting()).unwrap();
+        f.store
+            .set_note(&f.id, Note::Push, push.as_setting())
+            .unwrap();
         let before = f.messages().len();
         f.say("slow").await;
         while !f.messages()[before..]
@@ -331,9 +334,9 @@ async fn results_are_pushed_only_if_the_owner_wants_that() {
 #[tokio::test]
 async fn a_used_up_quota_is_noted_and_the_result_kept() {
     let f = Fixture::with(quick(100)).await;
-    let setting = || f.store.setting(PUSH_QUOTA_EXHAUSTED).unwrap();
+    let setting = || f.store.note(&f.id, Note::PushQuotaExhausted).unwrap();
     f.store
-        .set_setting(PUSH, Push::ApprovalsAndResults.as_setting())
+        .set_note(&f.id, Note::Push, Push::ApprovalsAndResults.as_setting())
         .unwrap();
     f.say("slow").await;
     f.sees(&["處理中"]).await;
@@ -352,7 +355,7 @@ async fn a_used_up_quota_is_noted_and_the_result_kept() {
     f.sees(&["處理中", "echo slow", "處理中", "echo slow"])
         .await;
     f.settled("pending", 0).await;
-    assert_eq!(setting().as_deref(), Some(""));
+    assert_eq!(setting(), None);
 }
 
 /// Whatever fails and whenever it restarts: every result arrives, none twice
@@ -413,7 +416,7 @@ async fn nothing_is_lost_in_random_sequences() {
             }
             assert!(since.elapsed() < Duration::from_secs(60), "round {round}");
             // On a slow disk, tapping blindly would only make the queue longer.
-            if f.store.next_event().unwrap().is_none() {
+            if f.store.next_event(&f.id).unwrap().is_none() {
                 f.send("me", InboundBody::Action(Sensitive::new("show".into())))
                     .await;
             }

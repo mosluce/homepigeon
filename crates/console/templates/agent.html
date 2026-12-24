@@ -18,7 +18,7 @@
 </form>
 <p class="muted">更換工作目錄後，下一則訊息會開始新的對話。</p>
 {% if let Some(agent) = agent.as_ref() %}<section><h2>移除 agent</h2>
-{% if answers %}<p>這個 agent 正在回覆官方帳號。請先在<a href="settings">設定</a>改由其他 agent 回覆，才能移除。</p>
+{% if !answers.is_empty() %}<p>這個 agent 正在回覆{{ answers }}。請先在<a href="settings">官方帳號的設定</a>改由其他 agent 回覆，才能移除。</p>
 {% else %}<p>執行紀錄會保留。不會刪除工作目錄中的檔案，也不會登出平台。</p>
 <form method="post" action="remove-agent"><input type="hidden" name="agent" value="{{ agent.id }}">
 <label class="check"><input type="checkbox" name="confirmed" value="yes" required>我了解移除後需要重新建立</label>

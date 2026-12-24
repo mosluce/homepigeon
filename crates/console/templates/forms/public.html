@@ -1,4 +1,4 @@
-<p>LINE 需要一個公開網址，才能把訊息送到這台電腦。公開的只有接收 LINE 訊息的部分，這個主控台不會公開。</p>
+<p>LINE 需要一個公開網址，才能把訊息送到這台電腦。公開的只有接收 LINE 訊息的部分，這個主控台不會公開。所有官方帳號共用這個網址。</p>
 <div id="public-live" data-live>
 <ul class="parts">{% for part in f.public() %}{% call macros::part(part) %}{% endcall %}{% endfor %}</ul>
 {% if f.needs_cloudflared() %}
@@ -12,14 +12,6 @@
 </div>
 {% endif %}{% endif %}
 {% endif %}
-{% if let Some(current) = f.foreign_webhook() %}
-<div class="warning">
-<p><strong>官方帳號目前把訊息送到其他服務：</strong><br><code>{{ current }}</code></p>
-<p>改用這台電腦後，那個服務就收不到訊息。原本的網址會保留在下方供你查閱。</p>
-<form method="post" action="replace-webhook"><input type="hidden" name="current" value="{{ current }}"><button class="danger">改用這台電腦</button></form>
-</div>
-{% endif %}
-{% if let Some(replaced) = f.o.replaced_webhook.as_ref() %}<p class="muted">先前被取代的 webhook：<code>{{ replaced }}</code></p>{% endif %}
 {% if f.quick_fails() %}
 <div class="warning"><p>臨時網址目前連不上。可以等它自動重試，或改用下方的「自己的 Cloudflare Tunnel」或「自備網址」。</p></div>
 {% endif %}
@@ -51,4 +43,4 @@
 <label>本機連接埠<input type="number" name="port" min="0" max="65535" required value="{{ f.o.public.port }}"></label>
 <button>儲存並連線</button>
 </form></details>
-<p class="muted">訊息內容會經過 LINE；使用 Cloudflare 時也會經過 Cloudflare。更換連接埠會中斷執行中的工作。</p>
+<p class="muted">訊息內容會經過 LINE；使用 Cloudflare 時也會經過 Cloudflare。更換連接埠時會暫時收不到訊息，執行中的工作會繼續。</p>

@@ -1,6 +1,7 @@
-//! Puts the parts together: runs the channel, the agent and the tunnel as the
+//! Puts the parts together: runs the channels, the agents and the tunnel as the
 //! settings say, and changes those settings for the local console.
 
+mod accounts;
 mod agents;
 mod environment;
 mod folders;
@@ -8,10 +9,10 @@ mod overview;
 mod platform;
 mod public;
 mod rich_menu;
-mod service;
 mod settings;
 
 use std::{
+    net::SocketAddr,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -19,37 +20,40 @@ use std::{
 
 use homepigeon_autostart::Autostart;
 pub use homepigeon_autostart::State as AutostartState;
-use homepigeon_broker::Broker;
-use homepigeon_channel_line::client::{ApiError, Client};
-use homepigeon_core::{agent::Agent, sensitive::Sensitive, tunnel::Tunnel};
+use homepigeon_channel_line::{
+    Webhooks,
+    client::{ApiError, Client},
+};
+pub use homepigeon_core::channel::ChannelId;
+use homepigeon_core::{
+    agent::Agent,
+    sensitive::Sensitive,
+    tunnel::{Tunnel, TunnelStatus},
+};
+pub use homepigeon_store::LineAccount;
 #[cfg(target_os = "linux")]
 use homepigeon_store::secrets::{OwnerConsent, SecretFile};
 use homepigeon_store::{
-    Gatekeeper, Store, StoreError,
+    Store, StoreError,
     secrets::{SecretError, SecretStore, SystemKeychain},
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::platform::Programs;
+use crate::{accounts::Account, platform::Programs};
 pub use crate::{
+    accounts::{LineOverview, LineState},
     agents::Which,
     environment::{Environment, Finding, Item},
     folders::{Folder, Folders},
     overview::{Overview, Step},
     platform::{AgentKind, AgentState, Platform},
     public::{Download, PublicKind, PublicSettings, PublicState},
-    service::LineState,
-    settings::{DirReport, LineAccount},
+    settings::DirReport,
 };
 
-/// The one official account there is.
-const LINE_CHANNEL: &str = "line";
-const LINE_ACCOUNT: &str = "line_account";
 #[cfg(target_os = "linux")]
 const SECRETS_IN_FILE: &str = "secrets_in_file";
-/// Whether LINE has reached this computer with the current settings.
-const LINK_VERIFIED: &str = "link_verified";
 const YES: &str = "yes";
 
 const PAIRED_NOTICE: &str = "配對完成。現在可以直接傳送訊息，由電腦上的 agent 回覆。\n\n/new 開始新的對話\n/stop 停止目前的工作\n/status 查看狀態";
@@ -91,23 +95,24 @@ pub struct Engine {
     autostart: Autostart,
     store: Arc<Store>,
     dir: PathBuf,
-    gatekeeper: Gatekeeper,
     programs: Arc<Programs>,
     environment: Mutex<Environment>,
     fakes: Option<Fakes>,
     secrets: tokio::sync::Mutex<Option<Arc<dyn SecretStore>>>,
     no_keychain: Mutex<bool>,
-    /// Shown until it is used or expires.
-    pairing_code: Mutex<Option<Sensitive<String>>>,
-    line: watch::Sender<LineState>,
-    broker: Mutex<Option<Arc<Broker>>>,
+    /// The oldest first.
+    accounts: Mutex<Vec<Arc<Account>>>,
+    accounts_changed: watch::Sender<()>,
+    webhooks: Arc<Webhooks>,
+    /// Where they can be reached on this computer.
+    listening: Mutex<Option<SocketAddr>>,
     public: Mutex<PublicState>,
+    /// The one that runs. Each time it is started, this is another one.
+    tunnel: watch::Sender<Option<watch::Receiver<TunnelStatus>>>,
     download: Mutex<Download>,
-    /// Held while the rich menu is changed.
-    rich_menu: tokio::sync::Mutex<()>,
-    /// Signal that the settings of a part changed.
-    line_settings: watch::Sender<()>,
+    /// Signals that the public address changed, or the port behind it.
     public_settings: watch::Sender<()>,
+    port_settings: watch::Sender<()>,
 }
 
 impl Engine {
@@ -135,10 +140,14 @@ impl Engine {
         autostart: Autostart,
         fakes: Option<Fakes>,
     ) -> Result<Self, StoreError> {
+        let accounts = store
+            .line_accounts()?
+            .into_iter()
+            .map(|account| Account::new(&store, account.channel))
+            .collect::<Result<_, _>>()?;
         let agents = fakes.as_ref().map(|fakes| fakes.agents.clone());
         Ok(Self {
             autostart,
-            gatekeeper: Gatekeeper::new(store.clone(), PAIRED_NOTICE)?,
             environment: Mutex::new(Environment::of(&approver)),
             programs: Arc::new(Programs::new(&store, &approver, agents)),
             store,
@@ -146,19 +155,20 @@ impl Engine {
             fakes,
             secrets: tokio::sync::Mutex::default(),
             no_keychain: Mutex::default(),
-            pairing_code: Mutex::default(),
-            line: watch::Sender::new(LineState::NotConfigured),
-            broker: Mutex::default(),
+            accounts: Mutex::new(accounts),
+            accounts_changed: watch::Sender::new(()),
+            webhooks: Arc::default(),
+            listening: Mutex::default(),
             public: Mutex::new(PublicState::NotConfigured),
+            tunnel: watch::Sender::new(None),
             download: Mutex::new(Download::Idle),
-            rich_menu: tokio::sync::Mutex::default(),
-            line_settings: watch::Sender::new(()),
             public_settings: watch::Sender::new(()),
+            port_settings: watch::Sender::new(()),
         })
     }
 
-    /// Works until `shutdown`, which also stops the agent and the tunnel.
-    pub async fn run(&self, shutdown: CancellationToken) {
+    /// Works until `shutdown`, which also stops the agents and the tunnel.
+    pub async fn run(self: &Arc<Self>, shutdown: CancellationToken) {
         tokio::join!(
             async {
                 tokio::select! {
@@ -166,7 +176,9 @@ impl Engine {
                     () = shutdown.cancelled() => {}
                 }
             },
-            self.serve_line(&shutdown),
+            self.delete_leftover_credentials(),
+            self.serve_accounts(&shutdown),
+            self.serve_webhooks(&shutdown),
         );
     }
 

@@ -1,7 +1,7 @@
 {% if f.o.agents.is_empty() %}<p>還沒有 agent。<a href="setup">繼續設定</a></p>
 {% else %}<p>每個 agent 有自己的名稱、平台與工作目錄。</p>
 <ul class="parts">{% for agent in f.o.agents %}
-<li><strong>{{ agent.name }}</strong>　{{ f.kind_name(agent) }}{% if f.answers(agent) %}，正在回覆官方帳號{% endif %}　<a href="agent?agent={{ agent.id }}">修改</a><br>
+<li><strong>{{ agent.name }}</strong>　{{ f.kind_name(agent) }}{% let answers = f.answers(agent) %}{% if !answers.is_empty() %}，正在回覆{{ answers }}{% endif %}　<a href="agent?agent={{ agent.id }}">修改</a><br>
 <span class="muted"><code>{{ agent.working_dir.display() }}</code></span></li>{% endfor %}
 </ul>
 <p><a class="button" href="agent">新增 agent</a></p>{% endif %}

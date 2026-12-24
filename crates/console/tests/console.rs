@@ -30,7 +30,7 @@ use homepigeon_core::{
     testing::{FakeAgent, FakeTunnel},
     tunnel::{Tunnel, TunnelError, TunnelStatus},
 };
-use homepigeon_engine::{Engine, Fakes, LineState};
+use homepigeon_engine::{Engine, Fakes};
 use homepigeon_store::{
     Store,
     secrets::{SecretError, SecretName, SecretStore},
@@ -43,6 +43,9 @@ use tokio_util::sync::CancellationToken;
 
 const SECRET: &str = "0123456789abcdef0123456789abcdef";
 const TOKEN: &str = "PRIVATE-access-token";
+/// Of the second official account.
+const SECOND_SECRET: &str = "fedcba9876543210fedcba9876543210";
+const SECOND_TOKEN: &str = "PRIVATE-second-token";
 const OTHER_WEBHOOK: &str = "https://other.example/hook";
 
 #[derive(Clone, Default)]
@@ -71,28 +74,28 @@ static LOG: LazyLock<Log> = LazyLock::new(|| {
 });
 
 #[derive(Default)]
-struct Memory(Mutex<HashMap<&'static str, Sensitive<String>>>);
-
-fn key(name: SecretName) -> &'static str {
-    match name {
-        SecretName::LineChannelSecret => "secret",
-        SecretName::LineAccessToken => "token",
-        SecretName::TunnelToken => "tunnel",
-    }
+struct Memory {
+    secrets: Mutex<HashMap<String, Sensitive<String>>>,
+    /// It cannot delete anything.
+    stuck: Mutex<bool>,
 }
 
 impl SecretStore for Memory {
-    fn get(&self, name: SecretName) -> Result<Option<Sensitive<String>>, SecretError> {
-        Ok(self.0.lock().unwrap().get(key(name)).cloned())
+    fn get(&self, name: &SecretName) -> Result<Option<Sensitive<String>>, SecretError> {
+        Ok(self.secrets.lock().unwrap().get(&name.key()).cloned())
     }
 
-    fn set(&self, name: SecretName, value: &Sensitive<String>) -> Result<(), SecretError> {
-        self.0.lock().unwrap().insert(key(name), value.clone());
+    fn set(&self, name: &SecretName, value: &Sensitive<String>) -> Result<(), SecretError> {
+        let mut secrets = self.secrets.lock().unwrap();
+        secrets.insert(name.key(), value.clone());
         Ok(())
     }
 
-    fn delete(&self, name: SecretName) -> Result<(), SecretError> {
-        self.0.lock().unwrap().remove(key(name));
+    fn delete(&self, name: &SecretName) -> Result<(), SecretError> {
+        if *self.stuck.lock().unwrap() {
+            return Err(SecretError::Unavailable("stuck"));
+        }
+        self.secrets.lock().unwrap().remove(&name.key());
         Ok(())
     }
 }
@@ -116,40 +119,75 @@ impl Tunnel for DeadTunnel {
     }
 }
 
-/// LINE's side.
+/// LINE's side of one official account.
 struct Line {
     webhook: String,
     bot: &'static str,
+    name: &'static str,
+    /// LINE does not accept its token any more.
+    refused: bool,
     replies: Vec<String>,
     menus: fake_menus::FakeMenus,
 }
 
 type Shared = Arc<Mutex<Line>>;
+type Lines = [Shared; 2];
 
-async fn start_line(line: Shared) -> String {
-    async fn info(State(line): State<Shared>, headers: HeaderMap) -> (StatusCode, Json<Value>) {
-        if headers["authorization"] != format!("Bearer {TOKEN}") {
-            return (StatusCode::UNAUTHORIZED, Json(json!({ "message": "no" })));
-        }
-        let bot = line.lock().unwrap().bot;
-        let info = json!({ "userId": bot, "basicId": "@pigeon", "displayName": "<b>Pigeon</b>" });
-        (StatusCode::OK, Json(info))
+/// The one that the token is for.
+fn line_of(lines: &Lines, headers: &HeaderMap) -> Option<Shared> {
+    let authorization = &headers["authorization"];
+    let of = |token: &str| authorization == format!("Bearer {token}").as_str();
+    let line = lines[[TOKEN, SECOND_TOKEN].into_iter().position(of)?].clone();
+    let refused = line.lock().unwrap().refused;
+    (!refused).then_some(line)
+}
+
+type Answer = (StatusCode, Json<Value>);
+
+fn at_line(lines: &Lines, headers: &HeaderMap, work: impl FnOnce(&mut Line) -> Value) -> Answer {
+    match line_of(lines, headers) {
+        Some(line) => (StatusCode::OK, Json(work(&mut line.lock().unwrap()))),
+        None => (StatusCode::UNAUTHORIZED, Json(json!({ "message": "no" }))),
     }
-    async fn endpoint(State(line): State<Shared>) -> Json<Value> {
-        Json(json!({ "endpoint": line.lock().unwrap().webhook, "active": true }))
+}
+
+async fn start_line(lines: Lines) -> String {
+    async fn info(State(lines): State<Lines>, headers: HeaderMap) -> Answer {
+        at_line(
+            &lines,
+            &headers,
+            |line| json!({ "userId": line.bot, "basicId": "@pigeon", "displayName": line.name }),
+        )
     }
-    async fn set_endpoint(State(line): State<Shared>, Json(body): Json<Value>) -> Json<Value> {
-        line.lock().unwrap().webhook = body["endpoint"].as_str().unwrap().into();
-        Json(json!({}))
+    async fn endpoint(State(lines): State<Lines>, headers: HeaderMap) -> Answer {
+        at_line(
+            &lines,
+            &headers,
+            |line| json!({ "endpoint": line.webhook, "active": true }),
+        )
     }
-    async fn reply(State(line): State<Shared>, Json(body): Json<Value>) -> Json<Value> {
-        line.lock()
-            .unwrap()
-            .replies
-            .push(body["messages"].to_string());
-        Json(json!({}))
+    async fn set_endpoint(
+        State(lines): State<Lines>,
+        headers: HeaderMap,
+        Json(body): Json<Value>,
+    ) -> Answer {
+        at_line(&lines, &headers, |line| {
+            line.webhook = body["endpoint"].as_str().unwrap().into();
+            json!({})
+        })
     }
-    let menus = line.lock().unwrap().menus.router();
+    async fn reply(
+        State(lines): State<Lines>,
+        headers: HeaderMap,
+        Json(body): Json<Value>,
+    ) -> Answer {
+        at_line(&lines, &headers, |line| {
+            line.replies.push(body["messages"].to_string());
+            json!({})
+        })
+    }
+    // Only the first account has menus.
+    let menus = lines[0].lock().unwrap().menus.router();
     let app = Router::new()
         .route("/v2/bot/info", get(info))
         .route(
@@ -165,7 +203,7 @@ async fn start_line(line: Shared) -> String {
             "/v2/bot/chat/loading/start",
             post(async || (StatusCode::ACCEPTED, Json(json!({})))),
         )
-        .with_state(line)
+        .with_state(lines)
         .merge(menus);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -176,6 +214,8 @@ async fn start_line(line: Shared) -> String {
 struct Fixture {
     dir: tempfile::TempDir,
     line: Shared,
+    /// Of the official account that is linked last.
+    second: Shared,
     engine: Arc<Engine>,
     http: Client,
     /// Without the slash at the end.
@@ -231,14 +271,19 @@ impl Fixture {
         tunnel: Arc<dyn Tunnel>,
     ) -> Self {
         LazyLock::force(&LOG);
-        let line = Arc::new(Mutex::new(Line {
-            webhook: String::new(),
-            bot: "bot-1",
-            replies: Vec::new(),
-            menus: Default::default(),
-        }));
+        let [line, second] = [("bot-1", "<b>Pigeon</b>"), ("bot-2", "<i>Crow</i>")];
+        let [line, second] = [line, second].map(|(bot, name)| {
+            Arc::new(Mutex::new(Line {
+                webhook: String::new(),
+                bot,
+                name,
+                refused: false,
+                replies: Vec::new(),
+                menus: Default::default(),
+            }))
+        });
         let fakes = Fakes {
-            line_api: start_line(line.clone()).await,
+            line_api: start_line([line.clone(), second.clone()]).await,
             secrets,
             agents,
             tunnel,
@@ -252,6 +297,7 @@ impl Fixture {
         let mut fixture = Self {
             dir,
             line,
+            second,
             http: Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -339,13 +385,50 @@ impl Fixture {
         self.act("working-dir", &form).await
     }
 
+    /// The id of an official account.
+    async fn id(&self, line: &Shared) -> String {
+        let bot = line.lock().unwrap().bot;
+        let o = self.engine.overview().await.unwrap();
+        let found = o.accounts.iter().find(|l| l.account.user_id == bot);
+        found.expect("the account is linked").id().into()
+    }
+
+    /// Like `act`, with a form of the first account.
+    async fn act_in(&self, path: &str, form: &[(&str, &str)]) -> String {
+        self.act_for(&self.line, path, form).await
+    }
+
+    async fn act_for(&self, line: &Shared, path: &str, form: &[(&str, &str)]) -> String {
+        let id = self.id(line).await;
+        let mut form = form.to_vec();
+        form.push(("account", &id));
+        self.act(path, &form).await
+    }
+
     async fn pair(&self, user: &str) {
-        self.act("pairing", &[("action", "start"), ("confirmed", "yes")])
-            .await;
-        let page = self.page("settings").await;
+        self.pair_with(&self.line, user).await;
+    }
+
+    async fn code(&self, line: &Shared) -> String {
+        let start = [("action", "start"), ("confirmed", "yes")];
+        self.act_for(line, "pairing", &start).await;
+        let id = self.id(line).await;
+        let page = self.page(&format!("account?id={id}")).await;
         let code = page.split_once("<p class=\"code\">").unwrap().1;
-        let code = code.split_once("</p>").unwrap().0;
-        assert_eq!(self.say(user, code).await, 200);
+        code.split_once("</p>").unwrap().0.into()
+    }
+
+    async fn pair_with(&self, line: &Shared, user: &str) {
+        let code = self.code(line).await;
+        assert_eq!(self.say_to(line, user, &code).await, 200);
+    }
+
+    /// Links the second account, and pairs it with `me`.
+    async fn link_second(&self, agent: &str) {
+        let page = self.act("line", &second_line(agent)).await;
+        assert!(page.contains("已連結官方帳號"), "{page}");
+        self.pair_with(&self.second, "me").await;
+        self.replied(&self.second, "配對完成").await;
     }
 
     async fn link(&self) -> String {
@@ -413,7 +496,7 @@ impl Fixture {
     async fn webhook(&self) -> String {
         let since = Instant::now();
         loop {
-            if let LineState::Running(address) = self.engine.overview().await.unwrap().line {
+            if let Some(address) = self.engine.overview().await.unwrap().listening {
                 return format!("http://{address}");
             }
             assert!(since.elapsed() < Duration::from_secs(20));
@@ -423,13 +506,24 @@ impl Fixture {
 
     /// Sends a message the way LINE does.
     async fn say(&self, user: &str, text: &str) -> u16 {
+        self.say_to(&self.line, user, text).await
+    }
+
+    async fn say_to(&self, line: &Shared, user: &str, text: &str) -> u16 {
+        let bot = line.lock().unwrap().bot;
+        let secret = if Arc::ptr_eq(line, &self.line) {
+            SECRET
+        } else {
+            SECOND_SECRET
+        };
+        let id = self.id(line).await;
         let n = {
             let mut events = self.events.lock().unwrap();
             *events += 1;
             *events
         };
         let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
-        let body = json!({ "destination": "bot-1", "events": [{
+        let body = json!({ "destination": bot, "events": [{
             "type": "message", "mode": "active", "timestamp": now,
             "webhookEventId": format!("event-{n}"), "replyToken": format!("reply-{n}"),
             "deliveryContext": { "isRedelivery": false },
@@ -437,21 +531,25 @@ impl Fixture {
             "message": { "id": n.to_string(), "type": "text", "text": text },
         }]})
         .to_string();
-        let mut mac = Hmac::<Sha256>::new_from_slice(SECRET.as_bytes()).unwrap();
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
         mac.update(body.as_bytes());
         let signature = BASE64_STANDARD.encode(mac.finalize().into_bytes());
         let request = self
             .http
-            .post(format!("{}/line/webhook", self.webhook().await))
+            .post(format!("{}/line/{id}/webhook", self.webhook().await))
             .header("x-line-signature", signature)
             .body(body);
         request.send().await.unwrap().status().as_u16()
     }
 
     async fn reply_with(&self, text: &str) {
+        self.replied(&self.line, text).await;
+    }
+
+    async fn replied(&self, line: &Shared, text: &str) {
         let since = Instant::now();
         loop {
-            let replies = self.line.lock().unwrap().replies.clone();
+            let replies = line.lock().unwrap().replies.clone();
             if replies.iter().any(|reply| reply.contains(text)) {
                 return;
             }
@@ -462,6 +560,14 @@ impl Fixture {
     }
 }
 
+fn second_line(agent: &str) -> [(&str, &str); 3] {
+    [
+        ("agent", agent),
+        ("channel_secret", SECOND_SECRET),
+        ("access_token", SECOND_TOKEN),
+    ]
+}
+
 fn request(id: &str) -> ApprovalRequest {
     ApprovalRequest {
         id: ApprovalId::new(id),
@@ -470,7 +576,7 @@ fn request(id: &str) -> ApprovalRequest {
     }
 }
 
-const PAGES: [&str; 12] = [
+const PAGES: [&str; 14] = [
     "",
     "setup",
     "status",
@@ -479,12 +585,14 @@ const PAGES: [&str; 12] = [
     "settings",
     "folders",
     "agent",
+    "account",
+    "add-account",
     "rich-menu",
     "style.css",
     "live.js",
     "nothing",
 ];
-const ACTIONS: [&str; 21] = [
+const ACTIONS: [&str; 22] = [
     "choose-agent",
     "sign-in",
     "environment",
@@ -501,6 +609,7 @@ const ACTIONS: [&str; 21] = [
     "pairing",
     "unpair",
     "push",
+    "remove-account",
     "rich-menu",
     "autostart",
     "decide",
@@ -590,8 +699,6 @@ async fn other_websites_can_neither_read_nor_change_anything() {
             assert_eq!(status, 403, "{action} from {origin:?}");
         }
     }
-    let page = f.page("settings").await;
-    assert!(page.contains("value=\"off\" checked"));
 
     let response = f.get("status").header("cookie", &f.cookie).send().await;
     let headers = response.unwrap().headers().clone();
@@ -646,12 +753,14 @@ async fn the_setup_leads_from_nothing_to_an_answer() {
     let page = f.wait_for("setup", OTHER_WEBHOOK).await;
     assert!(page.contains("改用這台電腦"));
     assert_eq!(f.line.lock().unwrap().webhook, OTHER_WEBHOOK);
-    f.act("replace-webhook", &[("current", OTHER_WEBHOOK)])
+    f.act_in("replace-webhook", &[("current", OTHER_WEBHOOK)])
         .await;
     f.wait_for("setup", "配對你的 LINE 帳號").await;
     let webhook = f.line.lock().unwrap().webhook.clone();
-    assert_eq!(webhook, "https://fake.example/line/webhook");
-    assert!(f.page("settings").await.contains(OTHER_WEBHOOK));
+    let id = f.id(&f.line).await;
+    assert_eq!(webhook, format!("https://fake.example/line/{id}/webhook"));
+    let account = f.page(&format!("account?id={id}")).await;
+    assert!(account.contains(OTHER_WEBHOOK) && account.contains("只能配對你自己的 LINE 帳號"));
 
     assert_eq!(f.say("me", "PRIVATE-too-early").await, 200);
     f.pair("me").await;
@@ -668,17 +777,18 @@ async fn the_setup_leads_from_nothing_to_an_answer() {
     assert!(details.contains("PRIVATE-&#60;script&#62;"));
 
     // Secrets never come back, wherever one looks.
-    for path in PAGES
-        .into_iter()
-        .filter(|p| !p.is_empty() && *p != "nothing")
-    {
+    let pages = PAGES.map(|path| match path {
+        "account" | "rich-menu" => format!("{path}?id={id}"),
+        path => path.to_string(),
+    });
+    for path in pages.iter().filter(|p| !p.is_empty() && *p != "nothing") {
         let page = f.page(path).await;
         assert!(!page.is_empty());
         assert!(!page.contains(SECRET) && !page.contains(TOKEN), "{path}");
         assert!(!page.contains("alert(1)</script>"), "{path}");
         assert!(!page.contains("PRIVATE-too-early"), "{path}");
     }
-    assert!(f.page("settings").await.contains("••••••••"));
+    assert!(account.contains("••••••••"));
     for file in std::fs::read_dir(f.dir.path()).unwrap() {
         let path = file.unwrap().path();
         if path.is_file() {
@@ -746,10 +856,10 @@ async fn a_folder_is_chosen_without_typing_its_path() {
     let made = made.to_str().unwrap();
     let page = f.act("working-dir", &[("path", made)]).await;
     assert!(page.contains("會自動執行"));
-    assert!(f.engine.overview().await.unwrap().agent.is_none());
+    assert!(f.engine.overview().await.unwrap().agents.is_empty());
     f.act("working-dir", &[("path", made), ("confirmed", "yes")])
         .await;
-    let set = f.engine.overview().await.unwrap().agent.unwrap();
+    let set = f.engine.overview().await.unwrap().agents.remove(0);
     assert_eq!(
         (set.name.as_str(), set.kind.as_str()),
         ("Claude Code", "claude")
@@ -901,22 +1011,26 @@ async fn the_owner_stops_a_run_and_erases_the_history() {
 }
 
 #[tokio::test]
-async fn unpairing_and_another_account_end_the_access() {
+async fn unpairing_ends_the_access_and_new_credentials_do_not() {
     let f = Fixture::ready(None).await;
-    let page = f.act("unpair", &[]).await;
+    let page = f.act_in("unpair", &[]).await;
     assert!(page.contains("請先勾選確認"));
-    f.act("unpair", &[("confirmed", "yes")]).await;
+    f.act_in("unpair", &[("confirmed", "yes")]).await;
     f.wait_for("setup", "配對你的 LINE 帳號").await;
     f.pair("me").await;
     f.wait_for("setup", "設定完成").await;
 
-    // The same account with new credentials keeps the pairing.
+    // New credentials keep the pairing.
     let line = [("channel_secret", SECRET), ("access_token", TOKEN)];
-    f.act("line", &line).await;
-    f.wait_for("setup", "設定完成").await;
-    f.line.lock().unwrap().bot = "bot-2";
-    f.act("line", &line).await;
-    f.wait_for("setup", "配對你的 LINE 帳號").await;
+    let page = f.act_in("line", &line).await;
+    assert!(page.contains("已更新憑證"));
+    // Those of another account change nothing.
+    let page = f.act_in("line", &second_line("")).await;
+    assert!(page.contains("另一個官方帳號「&#60;i&#62;Crow") && page.contains("沒有儲存"));
+    assert_eq!(f.say("me", "still here").await, 200);
+    f.reply_with("still here").await;
+    let o = f.engine.overview().await.unwrap();
+    assert!(o.accounts.len() == 1 && o.accounts[0].paired);
 }
 
 #[tokio::test]
@@ -1174,7 +1288,7 @@ async fn agents_are_added_changed_and_removed() {
     assert!(page.contains("<strong>&#60;b&#62; &#38;</strong>") && !page.contains("<b> &"));
     let o = f.engine.overview().await.unwrap();
     assert_eq!(o.agents.len(), 2);
-    assert_eq!(o.agent.unwrap().id, 1);
+    assert_eq!(o.accounts[0].agent.as_ref().unwrap().id, 1);
 
     for (name, problem) in [
         ("claude CODE", "已經有同名的"),
@@ -1222,12 +1336,12 @@ async fn another_agent_answers_after_the_owner_agreed_to_stop_the_work() {
     f.say("me", "two").await;
     f.wait_for("status", "排隊中：1 則").await;
 
-    let page = f.act("answer", &[("agent", "2")]).await;
+    let page = f.act_in("answer", &[("agent", "2")]).await;
     assert!(page.contains("還有 2 個工作沒有完成") && page.contains("&#60;i&#62;工作"));
     // Asking changed nothing.
     assert!(f.page("status").await.contains("允許這一次"));
     let page = f
-        .act("answer", &[("agent", "2"), ("confirmed", "yes")])
+        .act_in("answer", &[("agent", "2"), ("confirmed", "yes")])
         .await;
     assert!(page.contains("停止 2 個工作"));
     assert!(!page.contains("配對你的 LINE 帳號"));
@@ -1238,7 +1352,7 @@ async fn another_agent_answers_after_the_owner_agreed_to_stop_the_work() {
 
     f.say("me", "/status").await;
     f.reply_with("Agent：<i>工作").await;
-    let page = f.act("answer", &[("agent", "2")]).await;
+    let page = f.act_in("answer", &[("agent", "2")]).await;
     assert!(page.contains("沒有變更"));
     // What an agent did stays when it is removed.
     f.act("remove-agent", &[("agent", "1"), ("confirmed", "yes")])
@@ -1270,14 +1384,15 @@ async fn the_buttons_in_the_chat_work_like_the_commands() {
     let f = Fixture::ready(None).await;
     f.reply_with("配對完成").await;
     let menus = f.line.lock().unwrap().menus.clone();
+    let menu = format!("rich-menu?id={}", f.id(&f.line).await);
     // Nothing happens at LINE before the owner asks for it.
-    let page = f.page("rich-menu").await;
+    let page = f.page(&menu).await;
     assert!(page.contains("查不到使用中的選單") && page.contains("Official Account Manager"));
     // The script would load it, and so ask LINE, again and again.
     assert!(!page.contains("data-live") && !page.contains("移除 homepigeon 的選單</button>"));
     assert!(menus.lock().changes.is_empty());
 
-    let page = f.act("rich-menu", &[("action", "install")]).await;
+    let page = f.act_in("rich-menu", &[("action", "install")]).await;
     assert!(page.contains("選單已啟用") && page.contains("正在使用 homepigeon 的選單。"));
     let taps: Vec<String> = {
         let line = menus.lock();
@@ -1300,23 +1415,22 @@ async fn the_buttons_in_the_chat_work_like_the_commands() {
         assert_eq!(f.line.lock().unwrap().replies.len(), expected, "{tap}");
     }
 
-    let page = f.act("rich-menu", &[("action", "remove")]).await;
+    let page = f.act_in("rich-menu", &[("action", "remove")]).await;
     assert!(page.contains("已移除選單") && page.contains("查不到使用中的選單"));
     assert!(menus.ids().is_empty());
 }
 
 #[tokio::test]
 async fn trouble_with_the_menu_does_not_stop_the_messages() {
-    let f = Fixture::new(None, keychain()).await;
-    assert!(f.page("rich-menu").await.contains("請先連結 LINE"));
     let f = Fixture::ready(None).await;
     let menus = f.line.lock().unwrap().menus.clone();
+    let menu = format!("rich-menu?id={}", f.id(&f.line).await);
 
     menus.lock().refuse = Some(("POST /v2/bot/richmenu", 429));
-    let page = f.act("rich-menu", &[("action", "install")]).await;
+    let page = f.act_in("rich-menu", &[("action", "install")]).await;
     assert!(page.contains("每小時") && page.contains("啟用選單"));
     menus.lock().refuse = Some(("GET", 500));
-    let page = f.page("rich-menu").await;
+    let page = f.page(&menu).await;
     assert!(page.contains("LINE 回報錯誤") && page.contains("不影響收發訊息"));
     assert_eq!(f.say("me", "still there?").await, 200);
     f.reply_with("still there?").await;
@@ -1324,14 +1438,274 @@ async fn trouble_with_the_menu_does_not_stop_the_messages() {
 
     // Someone else's menu stays until the owner agrees.
     menus.add_foreign("shop", "<i>Shop</i>");
-    let page = f.page("rich-menu").await;
+    let page = f.page(&menu).await;
     assert!(page.contains("&#60;i&#62;Shop") && page.contains("name=\"replace\" value=\"shop\""));
     let install = [("action", "install"), ("replace", "shop")];
-    let page = f.act("rich-menu", &install).await;
+    let page = f.act_in("rich-menu", &install).await;
     assert!(page.contains("請先勾選確認"));
     assert_eq!(menus.lock().default.as_deref(), Some("shop"));
     let agreed = [install[0], install[1], ("confirmed", "yes")];
-    let page = f.act("rich-menu", &agreed).await;
+    let page = f.act_in("rich-menu", &agreed).await;
     assert!(page.contains("正在使用 homepigeon 的選單。"));
     assert!(menus.ids().contains(&"shop".to_string()));
+}
+
+/// Asks about every message that starts with `ask`, and works on `slow` until
+/// it is stopped.
+struct Busy;
+
+#[async_trait]
+impl Agent for Busy {
+    async fn probe(&self) -> Result<AgentInfo, AgentError> {
+        FakeAgent::default().probe().await
+    }
+
+    async fn run(
+        &self,
+        run: RunRequest,
+        host: Arc<dyn RunHost>,
+        cancel: CancellationToken,
+    ) -> Result<RunOutcome, AgentError> {
+        let prompt = run.prompt.expose().clone();
+        if prompt.starts_with("slow") {
+            cancel.cancelled().await;
+            return Err(AgentError::Cancelled);
+        }
+        let approval = prompt.starts_with("ask").then(|| request(&prompt));
+        FakeAgent { approval }.run(run, host, cancel).await
+    }
+}
+
+/// Two accounts that are ready, with the same agent.
+async fn two_accounts(secrets: Arc<Memory>) -> Fixture {
+    let tunnel = FakeTunnel {
+        public_url: "https://fake.example".into(),
+    };
+    let f = Fixture::with(Arc::new(Busy), Ok(secrets), Arc::new(tunnel)).await;
+    f.set_up().await;
+    f.wait_for("setup", "設定完成").await;
+    f.link_second("").await;
+    f
+}
+
+#[tokio::test]
+async fn two_accounts_work_at_the_same_time() {
+    let f = two_accounts(Arc::default()).await;
+    // The first one works while the second one is asked and answers.
+    f.say("me", "slow PRIVATE-1").await;
+    f.wait_for("status", "slow PRIVATE-1").await;
+    f.say_to(&f.second, "me", "ask-2").await;
+    let page = f.wait_for("status", "允許這一次").await;
+    assert_eq!(page.matches("停止這個工作").count(), 2);
+    assert!(page.contains("官方帳號：&#60;i&#62;Crow") && !page.contains("<i>Crow"));
+    assert!(page.contains("來自「&#60;b&#62;Pigeon&#60;/b&#62;」"));
+    assert!(!page.contains("排隊中："));
+    let state = f.state().await;
+    assert_eq!(state["text"], "有操作等待你決定");
+    f.act("decide", &[("id", "ask-2"), ("decision", "allow")])
+        .await;
+    f.wait_for("run?id=2", "ask-2 (ran)").await;
+    f.say_to(&f.second, "me", "again").await;
+    // Its free reply brings what is waiting there, and nothing of the other.
+    f.replied(&f.second, "ask-2 (ran)").await;
+    f.wait_for("run?id=3", "<p>完成").await;
+    assert!(f.page("run?id=1").await.contains("執行中"));
+
+    // Only the chosen one is stopped.
+    f.say_to(&f.second, "me", "slow PRIVATE-2").await;
+    f.wait_for("status", "slow PRIVATE-2").await;
+    f.act("stop", &[("run", "1")]).await;
+    f.wait_for("run?id=1", "已停止").await;
+    let page = f.page("status").await;
+    assert_eq!(page.matches("停止這個工作").count(), 1);
+    let running = f.engine.overview().await.unwrap().running;
+    assert_eq!(running[0].channel.as_str(), f.id(&f.second).await);
+}
+
+#[tokio::test]
+async fn an_account_is_added_while_another_one_works() {
+    let f = Fixture::with(
+        Arc::new(Busy),
+        keychain(),
+        Arc::new(FakeTunnel {
+            public_url: "https://fake.example".into(),
+        }),
+    )
+    .await;
+    f.set_up().await;
+    f.wait_for("setup", "設定完成").await;
+    f.say("me", "ask-1").await;
+    f.wait_for("status", "允許這一次").await;
+
+    // With several agents, one has to be chosen.
+    f.add("工作", "codex").await;
+    let page = f.page("add-account").await;
+    assert_eq!(page.matches("name=\"agent\"").count(), 2);
+    assert!(!page.contains(" checked") && page.contains("同一個平台帳號的用量額度"));
+    // Both agents work where the first account works.
+    assert_eq!(page.matches("可能修改到相同的檔案").count(), 2);
+    let page = f.act("line", &second_line("")).await;
+    assert!(page.contains("請選擇由哪個 agent 回覆"));
+    // A mistake keeps the choice, but not the secrets.
+    let mut wrong = second_line("2");
+    wrong[2].1 = "PRIVATE-wrong";
+    let page = f.act("line", &wrong).await;
+    assert!(page.contains("不接受") && page.contains("value=\"2\" required checked"));
+    assert!(!page.contains("PRIVATE") && !page.contains(SECOND_SECRET));
+    // One that is linked already is not linked twice.
+    let again = [
+        ("agent", "2"),
+        ("channel_secret", SECRET),
+        ("access_token", TOKEN),
+    ];
+    let page = f.act("line", &again).await;
+    assert!(page.contains("已經連結") && page.contains("新增官方帳號"));
+
+    let page = f.act("line", &second_line("2")).await;
+    assert!(page.contains("&#60;i&#62;Crow") && page.contains("由「工作」在"));
+    assert!(page.contains("只能配對你自己的 LINE 帳號") && page.contains("可能修改到相同的檔案"));
+    // It does not start the setup again, but it is not forgotten.
+    let home = f.get("").header("cookie", &f.cookie).send().await.unwrap();
+    assert_eq!(home.headers()["location"], "status");
+    let page = f.page("settings").await;
+    assert!(page.contains("尚未配對") && page.contains("正在回覆「&#60;i&#62;Crow"));
+
+    // The code of one is worth nothing in the other.
+    let code = f.code(&f.second).await;
+    f.say("me", &code).await;
+    assert_eq!(f.say_to(&f.second, "me", "PRIVATE-early").await, 200);
+    let o = f.engine.overview().await.unwrap();
+    assert!(o.accounts[0].paired && !o.accounts[1].paired);
+    f.say_to(&f.second, "me", &code).await;
+    f.replied(&f.second, "配對完成").await;
+    assert!(!f.page("history").await.contains("PRIVATE-early"));
+
+    let page = f.act_for(&f.second, "line", &second_line("")).await;
+    assert!(page.contains("已更新憑證"));
+    let before = f.webhook().await;
+    let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = free.local_addr().unwrap().port().to_string();
+    drop(free);
+    f.act("public", &[("kind", "quick"), ("port", &port)]).await;
+    let since = Instant::now();
+    while !f.webhook().await.ends_with(&port) {
+        assert!(since.elapsed() < Duration::from_secs(20));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!before.ends_with(&port));
+
+    // The first one was never interrupted.
+    f.act("decide", &[("id", "ask-1"), ("decision", "allow")])
+        .await;
+    f.wait_for("run?id=1", "ask-1 (ran)").await;
+}
+
+#[tokio::test]
+async fn trouble_with_one_account_leaves_the_other_alone() {
+    let f = two_accounts(Arc::default()).await;
+    for _ in 0..200 {
+        if f.state().await["level"] == "ok" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(f.state().await["level"], "ok");
+    let id = f.id(&f.second).await;
+    f.second.lock().unwrap().refused = true;
+    // The address changes, so every account has to tell LINE.
+    f.act("public", &[("kind", "quick"), ("port", "0")]).await;
+    let since = Instant::now();
+    loop {
+        let state = f.state().await;
+        if state["text"] == "「<i>Crow</i>」的LINE webhook需要處理" {
+            break;
+        }
+        assert!(since.elapsed() < Duration::from_secs(20), "{state}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    f.wait_for(&format!("account?id={id}"), "異常").await;
+    f.say("me", "still fine").await;
+    f.reply_with("still fine").await;
+
+    // The settings of one are not those of the other.
+    let page = f.act_in("push", &[("push", "approvals")]).await;
+    assert!(page.contains("value=\"approvals\" checked"));
+    let page = f.page(&format!("account?id={id}")).await;
+    assert!(page.contains("value=\"off\" checked"));
+}
+
+#[tokio::test]
+async fn removing_an_account_ends_only_its_work() {
+    let secrets = Arc::new(Memory::default());
+    let f = two_accounts(secrets.clone()).await;
+    let id = f.id(&f.second).await;
+    f.say("me", "ask-1").await;
+    f.say_to(&f.second, "me", "slow PRIVATE-2").await;
+    f.say_to(&f.second, "me", "PRIVATE-3").await;
+    f.wait_for("status", "排隊中：1 則").await;
+
+    // Asking changes nothing.
+    let page = f.act_for(&f.second, "remove-account", &[]).await;
+    assert!(page.contains("還有 2 個工作沒有完成") && page.contains("&#60;i&#62;Crow"));
+    assert!(page.contains("Use webhook") && page.contains(&format!("rich-menu?id={id}")));
+    assert!(f.page("status").await.contains("slow PRIVATE-2"));
+
+    // The keychain fails, but the account is gone all the same.
+    *secrets.stuck.lock().unwrap() = true;
+    let webhook = format!("{}/line/{id}/webhook", f.webhook().await);
+    let page = f
+        .act_for(&f.second, "remove-account", &[("confirmed", "yes")])
+        .await;
+    assert!(page.contains("已移除官方帳號") && !page.contains("Crow"));
+    let running = f.engine.overview().await.unwrap().running;
+    assert_eq!(running.len(), 1);
+    let since = Instant::now();
+    while f.http.post(&webhook).send().await.unwrap().status() != 404 {
+        assert!(since.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let page = f.page("history").await;
+    assert!(page.contains("來自「&#60;i&#62;Crow&#60;/i&#62;」（已移除）"));
+    let gone = f.get(&format!("account?id={id}"));
+    let gone = gone.header("cookie", &f.cookie).send().await.unwrap();
+    assert_eq!(gone.status(), 404);
+    // Its forms may still be open somewhere.
+    let stale = [("account", id.as_str()), ("confirmed", "yes")];
+    assert!(f.act("unpair", &stale).await.contains("已經不存在"));
+
+    f.act("decide", &[("id", "ask-1"), ("decision", "allow")])
+        .await;
+    f.wait_for("run?id=1", "ask-1 (ran)").await;
+
+    // Without the last one, only this step of the setup is left.
+    f.act_in("remove-account", &[("confirmed", "yes")]).await;
+    let page = f.page("setup").await;
+    assert!(page.contains("連結 LINE 官方帳號"));
+    let o = f.engine.overview().await.unwrap();
+    assert!(o.accounts.is_empty() && o.public.kind.is_some() && !o.agents.is_empty());
+
+    // The next start deletes what was left in the keychain.
+    assert_eq!(secrets.secrets.lock().unwrap().len(), 4);
+    *secrets.stuck.lock().unwrap() = false;
+    f.shutdown.cancel();
+    let fakes = Fakes {
+        line_api: "http://127.0.0.1:1".into(),
+        secrets: Ok(secrets.clone()),
+        agents: [Arc::new(Busy), Arc::new(Busy)],
+        tunnel: Arc::new(DeadTunnel),
+    };
+    let store = Arc::new(Store::open(f.dir.path()).unwrap());
+    let engine = Engine::for_test(store, f.dir.path().into(), fakes).unwrap();
+    let (engine, shutdown) = (Arc::new(engine), CancellationToken::new());
+    let running = tokio::spawn({
+        let shutdown = shutdown.clone();
+        async move { engine.run(shutdown).await }
+    });
+    let since = Instant::now();
+    while !secrets.secrets.lock().unwrap().is_empty() {
+        assert!(since.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    shutdown.cancel();
+    running.await.unwrap();
 }

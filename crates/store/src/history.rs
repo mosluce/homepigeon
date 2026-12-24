@@ -7,7 +7,9 @@ use std::{
 
 use rusqlite::params;
 
-use crate::{Result, Store, StoreError, migrate, millis, unix_millis};
+use crate::{
+    Result, Store, StoreError, line_accounts::forget_removed, migrate, millis, unix_millis,
+};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -65,6 +67,7 @@ impl Store {
                           OR EXISTS (SELECT 1 FROM outbox WHERE outbox.run_id = runs.id)))",
             [history_before],
         )?;
+        forget_removed(&transaction)?;
         transaction.commit()?;
         drop(connection);
 
@@ -91,6 +94,7 @@ impl Store {
              WHERE processed_at IS NOT NULL
                AND id NOT IN (SELECT event_id FROM runs);",
         )?;
+        forget_removed(&transaction)?;
         transaction.commit()?;
         // The write-ahead log still holds the old pages until it is emptied.
         connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;

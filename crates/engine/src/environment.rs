@@ -7,7 +7,7 @@ use homepigeon_core::sensitive::Sensitive;
 use homepigeon_store::secrets::SecretName;
 use tokio::net::TcpListener;
 
-use crate::{Engine, LineState, Refused, YES, lock, platform::active_kind};
+use crate::{Engine, Refused, YES, lock, platform::active_kind};
 
 /// The owner has seen the results.
 pub(crate) const CONFIRMED: &str = "environment_confirmed";
@@ -159,7 +159,7 @@ impl Engine {
             Item::Secrets => {
                 // Reads what is not there yet. The system may ask the owner.
                 let found = self
-                    .with_secrets(|secrets| secrets.get(SecretName::LineChannelSecret))
+                    .with_secrets(|secrets| secrets.get(&SecretName::TunnelToken))
                     .await;
                 finding(found.map(drop).map_err(|error| error.to_string()))
             }
@@ -170,7 +170,7 @@ impl Engine {
 
     async fn check_port(&self) -> Finding {
         // Then it is ours.
-        if matches!(*self.line.borrow(), LineState::Running(_)) {
+        if lock(&self.listening).is_some() {
             return Finding::Fine;
         }
         let port = match self.public_settings().await {

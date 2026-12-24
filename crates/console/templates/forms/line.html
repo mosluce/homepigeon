@@ -8,10 +8,8 @@
 </form>
 </div>
 {% endif %}
-{% if let Some(account) = f.o.account.as_ref() %}
-<p>已連結「{{ account.name }}」（{{ account.basic_id }}）</p>
-<p class="muted">Channel secret：••••••••　Channel access token：••••••••</p>
-<p class="muted">改用另一個官方帳號時，會解除目前的配對。</p>
+{% if f.account.is_some() %}<p class="muted">Channel secret：••••••••　Channel access token：••••••••</p>
+<p class="muted">只能更新同一個官方帳號的憑證，配對與對話會保留。要使用另一個官方帳號，請<a href="add-account">新增官方帳號</a>。</p>
 {% endif %}
 <ol>
 <li>在 <a href="https://developers.line.biz/console/" target="_blank" rel="noreferrer">LINE Developers Console</a> 開啟官方帳號的 Messaging API channel。</li>
@@ -19,6 +17,9 @@
 <li>從 Messaging API 分頁最下方發行並複製 Channel access token（long-lived）。</li>
 </ol>
 <form method="post" action="line" autocomplete="off">
+{% if let Some(id) = f.account.as_ref() %}<input type="hidden" name="account" value="{{ id.as_str() }}">
+{% else if f.choices.len() > 1 %}<p>由哪一個 agent 回覆</p>
+{% include "forms/choices.html" %}{% endif %}
 <label>Channel secret<input type="password" name="channel_secret" required autocomplete="off"></label>
 <label>Channel access token<input type="password" name="access_token" required autocomplete="off"></label>
 <button>驗證並儲存</button>

@@ -7,12 +7,8 @@
 {% call macros::flash(f.flash) %}{% endcall %}
 <section><h2>平台</h2>{% include "forms/platforms.html" %}</section>
 <section><h2>Agent</h2>{% include "forms/agents.html" %}</section>
-<section><h2>LINE 官方帳號</h2>{% include "forms/answer.html" %}{% include "forms/line.html" %}</section>
+<section><h2>LINE 官方帳號</h2>{% include "forms/accounts.html" %}</section>
 <section><h2>公開網址</h2>{% include "forms/public.html" %}</section>
-<section><h2>配對</h2>{% include "forms/pairing.html" %}</section>
-<section><h2>聊天室選單</h2>
-<p>在 LINE 聊天室下方顯示新對話、停止與狀態按鈕，不必打指令。</p>
-<p><a href="rich-menu">設定聊天室選單</a></p></section>
 <section><h2>自動啟動</h2>
 <p>開啟後，每次<strong>登入這台電腦</strong>時會在背景啟動 homepigeon。開機後還沒登入時不會執行。</p>
 {% if !autostart_problem.is_empty() %}<p class="flash bad" role="status">{{ autostart_problem }}</p>{% endif %}
@@ -25,12 +21,4 @@
 </div></form>
 <p class="muted">啟動的程式：<code>{{ program }}</code>。移動檔案後需要重新開啟。如果在系統的登入項目裡停用了它，這裡仍會顯示已開啟。</p>
 </section>
-<section><h2>主動通知</h2>
-<p>預設只用免費的回覆訊息。開啟後會主動傳送訊息，<strong>會消耗官方帳號的訊息額度</strong>，超過方案額度可能產生費用或無法傳送。</p>
-<form method="post" action="push">
-<label class="check"><input type="radio" name="push" value="off"{% if f.push_is("off") %} checked{% endif %}>關閉</label>
-<label class="check"><input type="radio" name="push" value="approvals"{% if f.push_is("approvals") %} checked{% endif %}>只通知權限請求</label>
-<label class="check"><input type="radio" name="push" value="approvals_and_results"{% if f.push_is("approvals_and_results") %} checked{% endif %}>通知權限請求與完成的結果</label>
-<button>儲存</button>
-</form></section>
 {% endblock %}

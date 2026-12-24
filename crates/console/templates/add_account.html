@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% import "macros.html" as macros %}
+{% block title %}新增官方帳號{% endblock %}
+{% block nav %}{% call macros::nav("") %}{% endcall %}{% endblock %}
+{% block content %}
+<h1>新增官方帳號</h1>
+{% call macros::flash(f.flash) %}{% endcall %}
+<p>每個官方帳號由一個 agent 回覆，有自己的配對與對話。不同官方帳號的工作會同時執行，不會互相等待，但共用同一個平台帳號的用量額度。</p>
+{% if f.has_kind("quick") %}<p class="muted">目前使用臨時網址，每次改變時都要更新所有官方帳號。長期使用多個帳號時，建議到<a href="settings">設定</a>改用固定網址。</p>{% endif %}
+{% include "forms/line.html" %}
+<p><a href="settings">取消</a></p>
+{% endblock %}

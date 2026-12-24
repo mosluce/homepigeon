@@ -1,0 +1,8 @@
+{% if let Some(current) = a.foreign_webhook() %}
+<div class="warning">
+<p><strong>「{{ a.line.account.name }}」目前把訊息送到其他服務：</strong><br><code>{{ current }}</code></p>
+<p>改用這台電腦後，那個服務就收不到訊息。原本的網址會保留在下方供你查閱。</p>
+<form method="post" action="replace-webhook"><input type="hidden" name="account" value="{{ a.line.id() }}"><input type="hidden" name="current" value="{{ current }}"><button class="danger">改用這台電腦</button></form>
+</div>
+{% endif %}
+{% if let Some(replaced) = a.line.replaced_webhook.as_ref() %}<p class="muted">先前被取代的 webhook：<code>{{ replaced }}</code></p>{% endif %}

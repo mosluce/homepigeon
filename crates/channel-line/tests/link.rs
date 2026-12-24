@@ -12,10 +12,10 @@ use axum::{
 };
 use homepigeon_channel_line::{
     client::Client,
-    link::{LinkState, Pace, REPLACED_WEBHOOK, WebhookLink},
+    link::{LinkState, Pace, WebhookLink},
 };
-use homepigeon_core::{sensitive::Sensitive, tunnel::TunnelStatus};
-use homepigeon_store::Store;
+use homepigeon_core::{channel::ChannelId, sensitive::Sensitive, tunnel::TunnelStatus};
+use homepigeon_store::{LineAccount, Note, Saved, Store};
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::watch};
 use tokio_util::sync::CancellationToken;
@@ -63,7 +63,23 @@ async fn test(State(line): State<Shared>, Json(_): Json<Value>) -> Json<Value> {
     })
 }
 
+/// Adds an official account with the given id.
+fn link(store: &Store, id: &ChannelId) {
+    let Saved::Done(agent) = store
+        .add_agent(id.as_str(), "claude", Path::new("/work"))
+        .unwrap()
+    else {
+        return;
+    };
+    let account = LineAccount {
+        channel: id.clone(),
+        ..LineAccount::new(id.as_str().into(), String::new(), String::new())
+    };
+    store.add_line_account(&account, agent).unwrap();
+}
+
 struct Fixture {
+    id: ChannelId,
     line: Shared,
     store: Arc<Store>,
     link: Arc<WebhookLink>,
@@ -80,6 +96,11 @@ impl Drop for Fixture {
 
 impl Fixture {
     async fn start(dir: &Path, account: Account) -> Self {
+        let store = Arc::new(Store::open(dir).unwrap());
+        Self::of("line", store, account).await
+    }
+
+    async fn of(id: &str, store: Arc<Store>, account: Account) -> Self {
         let line = Arc::new(Mutex::new(account));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -89,7 +110,8 @@ impl Fixture {
             .with_state(line.clone());
         tokio::spawn(async move { axum::serve(listener, app).await });
 
-        let store = Arc::new(Store::open(dir).unwrap());
+        let id = ChannelId::new(id);
+        link(&store, &id);
         let client = Client::with_base_url(Sensitive::new("t".into()), &base).unwrap();
         let quick = Duration::from_millis(20);
         let pace = Pace {
@@ -98,13 +120,14 @@ impl Fixture {
             retry: quick,
             longest_retry: quick,
         };
-        let link = Arc::new(WebhookLink::new(Arc::new(client), store.clone(), pace));
+        let link = Arc::new(WebhookLink::new(client, store.clone(), id.clone(), pace));
         let (tunnel, status) = watch::channel(TunnelStatus::Starting);
         let (sender, state) = watch::channel(LinkState::NoTunnel);
         let shutdown = CancellationToken::new();
         let (runner, stop) = (link.clone(), shutdown.clone());
         tokio::spawn(async move { runner.run(status, sender, stop).await });
         Self {
+            id,
             line,
             store,
             link,
@@ -130,8 +153,13 @@ impl Fixture {
     }
 
     async fn connects(&mut self, host: &str) {
-        let webhook_url = format!("https://{host}/line/webhook");
+        let path = homepigeon_channel_line::webhook_path(&self.id);
+        let webhook_url = format!("https://{host}{path}");
         self.reaches(LinkState::Connected { webhook_url }).await;
+    }
+
+    fn replaced(&self) -> Option<String> {
+        self.store.note(&self.id, Note::WebhookReplaced).unwrap()
     }
 
     fn line(&self) -> std::sync::MutexGuard<'_, Account> {
@@ -173,7 +201,7 @@ async fn every_new_url_is_passed_on_even_after_a_restart() {
     let mut f = Fixture::start(dir.path(), account).await;
     f.online("three.example");
     f.connects("three.example").await;
-    assert_eq!(f.store.setting(REPLACED_WEBHOOK).unwrap(), None);
+    assert_eq!(f.replaced(), None);
 }
 
 #[tokio::test]
@@ -203,7 +231,7 @@ async fn another_services_webhook_is_replaced_only_after_consent() {
 
     f.link.allow_replacing(theirs.into()).await.unwrap();
     f.connects("two.example").await;
-    let replaced = f.store.setting(REPLACED_WEBHOOK).unwrap();
+    let replaced = f.replaced();
     assert_eq!(replaced.as_deref(), Some(theirs));
 
     // Someone sets it back: that needs a new decision.
@@ -225,4 +253,46 @@ async fn the_owner_learns_what_is_missing() {
     f.line().token_revoked = true;
     let problem = "LINE 不接受 channel access token，請重新設定。";
     f.reaches(LinkState::Problem(problem.into())).await;
+}
+
+#[tokio::test]
+async fn each_account_has_its_own_webhook_and_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(dir.path()).unwrap());
+    let theirs = "https://shop.example/hook";
+    let taken = || Account {
+        url: theirs.into(),
+        ..working()
+    };
+    let mut a = Fixture::of("line", store.clone(), taken()).await;
+    let mut b = Fixture::of("b", store, taken()).await;
+    let ask = LinkState::NeedsConsent {
+        current: theirs.into(),
+    };
+    for f in [&mut a, &mut b] {
+        f.online("one.example");
+        f.reaches(ask.clone()).await;
+    }
+    a.link.allow_replacing(theirs.into()).await.unwrap();
+    a.connects("one.example").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(*b.state.borrow(), ask);
+    assert_eq!(
+        (a.replaced().as_deref(), b.replaced()),
+        (Some(theirs), None)
+    );
+    b.link.allow_replacing(theirs.into()).await.unwrap();
+    b.connects("one.example").await;
+    assert_eq!(b.line().updates, ["https://one.example/line/b/webhook"]);
+
+    // The address changes while LINE refuses the token of one.
+    b.line().token_revoked = true;
+    for f in [&a, &b] {
+        f.online("two.example");
+    }
+    a.connects("two.example").await;
+    let problem = "LINE 不接受 channel access token，請重新設定。";
+    b.reaches(LinkState::Problem(problem.into())).await;
+    b.line().token_revoked = false;
+    b.connects("two.example").await;
 }

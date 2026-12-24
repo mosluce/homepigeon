@@ -1,13 +1,12 @@
-//! The agents that the owner set up, and which one answers.
+//! The agents that the owner set up.
 
 use std::path::Path;
 
 use homepigeon_broker::visible;
-use homepigeon_core::channel::ChannelId;
-use homepigeon_store::{AgentProfile, Choice, Removal, Saved};
+use homepigeon_store::{AgentProfile, Removal, Saved, Store};
 
 use crate::{
-    AgentKind, DirReport, Engine, LINE_CHANNEL, Refused, lock,
+    AgentKind, DirReport, Engine, Refused,
     platform::{AGENT_KIND, active_kind},
 };
 
@@ -31,7 +30,7 @@ impl Engine {
         name: &str,
         dir: &str,
     ) -> Result<(AgentKind, Option<DirReport>), Refused> {
-        let agents = self.db(|store| store.agents()).await?;
+        let agents = self.db(Store::agents).await?;
         let (kind, before) = match which {
             Which::First => (self.first_kind().await?, None),
             Which::New(kind) => (kind, None),
@@ -56,8 +55,7 @@ impl Engine {
         Ok((kind, (!same).then_some(report)))
     }
 
-    /// Only call this after the owner saw the report and agreed. The first
-    /// agent also answers from then on.
+    /// Only call this after the owner saw the report and agreed.
     pub async fn save_agent(&self, which: Which, name: &str, dir: &str) -> Result<(), Refused> {
         let dir = self.inspect_dir(dir).await?.path;
         let (kind, name) = match which {
@@ -73,8 +71,7 @@ impl Engine {
             .db(move |store| match (which, kind) {
                 (Which::Existing(id), _) => store.change_agent(id, &name, &dir),
                 (_, Some(kind)) => {
-                    let line = ChannelId::new(LINE_CHANNEL);
-                    let saved = store.add_agent(&name, kind.as_str(), &dir, Some(&line))?;
+                    let saved = store.add_agent(&name, kind.as_str(), &dir)?;
                     // The setup is past this.
                     store.set_setting(AGENT_KIND, "")?;
                     Ok(saved)
@@ -95,7 +92,7 @@ impl Engine {
     }
 
     async fn first_kind(&self) -> Result<AgentKind, Refused> {
-        if !self.db(|store| store.agents()).await?.is_empty() {
+        if !self.db(Store::agents).await?.is_empty() {
             return Err(Refused::invalid("已經有 agent，請在設定修改。"));
         }
         let kind = self.db(active_kind).await?;
@@ -112,27 +109,9 @@ impl Engine {
             )),
         }
     }
-
-    /// Lets this agent answer the official account. See
-    /// [`homepigeon_store::Store::choose_agent`].
-    pub async fn answer_with(&self, id: i64, consent: bool) -> Result<Choice, Refused> {
-        let line = ChannelId::new(LINE_CHANNEL);
-        let broker = lock(&self.broker).clone();
-        let choice = match broker {
-            Some(broker) => broker.choose_agent(line, id, consent).await?,
-            None => {
-                self.db(move |store| store.choose_agent(&line, id, consent))
-                    .await?
-            }
-        };
-        match choice {
-            Choice::Gone => Err(gone()),
-            choice => Ok(choice),
-        }
-    }
 }
 
-fn gone() -> Refused {
+pub(crate) fn gone() -> Refused {
     Refused::invalid("這個 agent 已經不存在。")
 }
 

@@ -8,10 +8,8 @@ use axum::{
     extract::State,
     response::{IntoResponse, Redirect, Response},
 };
-use homepigeon_broker::Push;
 use homepigeon_core::{agent::ApprovalId, sensitive::Sensitive};
 use homepigeon_engine::{AgentKind, PublicKind, Refused};
-use homepigeon_store::Choice;
 use serde::Deserialize;
 
 use crate::{
@@ -237,28 +235,6 @@ pub struct WhichAgent {
     confirmed: Option<String>,
 }
 
-/// Chooses the agent that answers the official account.
-pub async fn answer(
-    State(shared): Console,
-    Extension(session): Session,
-    Form(form): Form<WhichAgent>,
-) -> Response {
-    let consent = form.confirmed.is_some();
-    let result = match shared.engine.answer_with(form.agent, consent).await {
-        Ok(Choice::WouldStop(runs)) => {
-            return pages::confirm_answer(&shared, form.agent, runs).await;
-        }
-        Ok(Choice::Same) => Ok("原本就由這個 agent 回覆，沒有變更。".to_string()),
-        Ok(Choice::Changed(0)) => Ok("已更換回覆的 agent，下一則訊息會開始新的對話。".into()),
-        Ok(Choice::Changed(runs)) => Ok(format!(
-            "已更換回覆的 agent，並停止 {runs} 個工作。下一則訊息會開始新的對話。"
-        )),
-        Ok(Choice::Gone) => Err(Refused::Invalid("這個 agent 已經不存在。".into())),
-        Err(error) => Err(error),
-    };
-    finish_setting(&shared, &session, result, String::new()).await
-}
-
 pub async fn remove_agent(
     State(shared): Console,
     Extension(session): Session,
@@ -296,33 +272,13 @@ pub async fn new_folder(
 }
 
 #[derive(Deserialize)]
-pub struct LineForm {
-    channel_secret: String,
-    access_token: String,
-}
-
-pub async fn line(
-    State(shared): Console,
-    Extension(session): Session,
-    Form(form): Form<LineForm>,
-) -> Response {
-    let (secret, token) = (
-        Sensitive::new(form.channel_secret),
-        Sensitive::new(form.access_token),
-    );
-    let result = shared.engine.set_line(secret, token).await;
-    let result = result.map(|account| format!("已連結官方帳號「{}」。", account.name));
-    finish_setting(&shared, &session, result, String::new()).await
-}
-
-#[derive(Deserialize)]
 pub struct Consent {
     #[serde(default)]
-    confirmed: Option<String>,
+    pub confirmed: Option<String>,
 }
 
 impl Consent {
-    fn check(&self) -> Result<(), Refused> {
+    pub fn check(&self) -> Result<(), Refused> {
         match self.confirmed {
             Some(_) => Ok(()),
             None => Err(Refused::Invalid("請先勾選確認。".into())),
@@ -373,72 +329,6 @@ pub async fn public(
 
 pub async fn cloudflared(State(shared): Console, Extension(session): Session) -> Response {
     let result = shared.engine.download_cloudflared().map(|()| "");
-    finish_setting(&shared, &session, result, String::new()).await
-}
-
-#[derive(Deserialize)]
-pub struct ReplaceWebhook {
-    current: String,
-}
-
-pub async fn replace_webhook(
-    State(shared): Console,
-    Extension(session): Session,
-    Form(form): Form<ReplaceWebhook>,
-) -> Response {
-    let result = shared.engine.replace_webhook(form.current).await;
-    let result = result.map(|()| "會改為使用這台電腦的網址。");
-    finish_setting(&shared, &session, result, String::new()).await
-}
-
-#[derive(Deserialize)]
-pub struct PairingForm {
-    action: String,
-    #[serde(default)]
-    confirmed: Option<String>,
-}
-
-pub async fn pairing(
-    State(shared): Console,
-    Extension(session): Session,
-    Form(form): Form<PairingForm>,
-) -> Response {
-    let result = if form.action == "cancel" {
-        shared.engine.cancel_pairing();
-        Ok("")
-    } else {
-        let started = shared.engine.start_pairing(form.confirmed.is_some()).await;
-        started.map(|()| "")
-    };
-    finish_setting(&shared, &session, result, String::new()).await
-}
-
-pub async fn unpair(
-    State(shared): Console,
-    Extension(session): Session,
-    Form(consent): Form<Consent>,
-) -> Response {
-    let result = match consent.check() {
-        Ok(()) => shared.engine.unpair().await,
-        Err(error) => Err(error),
-    };
-    let result = result.map(|()| "已解除配對，並停止對方的工作。");
-    finish_setting(&shared, &session, result, String::new()).await
-}
-
-#[derive(Deserialize)]
-pub struct PushForm {
-    push: String,
-}
-
-pub async fn push(
-    State(shared): Console,
-    Extension(session): Session,
-    Form(form): Form<PushForm>,
-) -> Response {
-    let push = Push::from_setting(Some(&form.push));
-    let result = shared.engine.set_push(push).await;
-    let result = result.map(|()| "已儲存通知設定。");
     finish_setting(&shared, &session, result, String::new()).await
 }
 

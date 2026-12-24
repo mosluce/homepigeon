@@ -14,7 +14,7 @@
 |---|---|---|
 | [Agent SDK 與方案說明](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)（2026-06-15、2026-10-07 更新） | `claude -p` 與 third-party app 用量目前仍計入訂閱額度；10 月更新重申以方案登入時 `claude -p` 計入訂閱額度 | 支持以訂閱使用 `claude -p`；措辭為「目前」，日後可能改變 |
 | [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance) | 不得提供 Claude.ai 登入、不得代使用者以訂閱憑證轉送請求、不得經手憑證；但不妨礙使用者以自己的訂閱登入未修改的 Claude Code | Broker 不碰憑證。主控台的登入按鈕只啟動使用者自己的 `claude auth login`，由它開啟瀏覽器完成，homepigeon 不讀取過程與結果 |
-| 同上 | 訂閱額度以一般的個人使用為前提 | 只允許一位擁有者、依序執行 |
+| 同上 | 訂閱額度以一般的個人使用為前提 | 只允許一位擁有者；每個官方帳號一次執行一個工作，擁有者有多個官方帳號時會同時執行，用量都計入同一份訂閱 |
 | 同上 | 在產品中預裝或執行 Claude Code，須同意 Commercial Terms，且不得修改 binary、不得代付或轉售 | 不預裝、不修改；是否適用需確認 |
 | 同上 | 可用純文字說明產品執行 Claude Code，不得用於產品名稱或 logo | 名稱為 `homepigeon` |
 | [Consumer Terms](https://www.anthropic.com/legal/consumer-terms) | 除使用 API key 或明確允許外，不得以自動化方式存取；不得讓他人使用帳號 | 每次執行都由擁有者本人的訊息觸發；MVP 不做排程與多人共用 |
@@ -40,7 +40,7 @@
 > - The program launches `claude -p` locally. It never reads, stores or transmits Claude credentials.
 > - If the user is signed out, a button in our local console can start their own `claude auth login`, which then opens Anthropic's page in the browser. We do not read its output.
 > - There is no hosted service. Prompts and replies do pass through LINE and the user's tunnel provider.
-> - Each installation accepts one paired owner, and every run is triggered by a message from that person. Runs are sequential.
+> - Each installation is for one owner, and every run is triggered by a message from that person. The owner may link several of their own LINE official accounts. Each account runs one prompt at a time, but different accounts can run at the same time, so a few `claude -p` processes may run in parallel on the same subscription.
 > - We do not pay for, resell or pool Claude usage.
 >
 > Could you please confirm:

@@ -8,7 +8,7 @@ use std::{
 use homepigeon_core::channel::ChannelId;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 
-use crate::{Result, Store, unix_millis};
+use crate::{Result, Store, approvals::void_pending, unix_millis};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentProfile {
@@ -78,18 +78,9 @@ impl Store {
             .optional()?)
     }
 
-    /// Adds an agent. With `first_for`, it also answers in that channel,
-    /// unless another one does already.
-    pub fn add_agent(
-        &self,
-        name: &str,
-        kind: &str,
-        working_dir: &Path,
-        first_for: Option<&ChannelId>,
-    ) -> Result<Saved> {
-        let mut connection = self.connection();
-        let transaction = connection.transaction()?;
-        let added = transaction.execute(
+    pub fn add_agent(&self, name: &str, kind: &str, working_dir: &Path) -> Result<Saved> {
+        let connection = self.connection();
+        let added = connection.execute(
             "INSERT INTO agents (name, kind, working_dir, created_at) VALUES (?1, ?2, ?3, ?4)",
             params![
                 name,
@@ -102,16 +93,7 @@ impl Store {
             return Ok(Saved::NameTaken);
         }
         added?;
-        let id = transaction.last_insert_rowid();
-        if let Some(channel) = first_for {
-            transaction.execute(
-                "INSERT INTO channel_agents (channel_id, agent_id) VALUES (?1, ?2)
-                 ON CONFLICT (channel_id) DO NOTHING",
-                params![channel.as_str(), id],
-            )?;
-        }
-        transaction.commit()?;
-        Ok(Saved::Done(id))
+        Ok(Saved::Done(connection.last_insert_rowid()))
     }
 
     /// A run that has started stays in the directory it started in.
@@ -188,11 +170,7 @@ impl Store {
             return Ok(Choice::WouldStop(unfinished));
         }
         let now = unix_millis(SystemTime::now());
-        transaction.execute(
-            "UPDATE approvals SET state = 'void', decided_at = ?2 WHERE state = 'pending'
-             AND run_id IN (SELECT id FROM runs WHERE channel_id = ?1)",
-            params![channel, now],
-        )?;
+        void_pending(&transaction, channel)?;
         // It need not be told any more that they are waiting.
         transaction.execute(
             "DELETE FROM outbox WHERE state = 'pending' AND run_id IN

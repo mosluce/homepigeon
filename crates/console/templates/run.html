@@ -6,7 +6,7 @@
 <h1>工作 {{ run.id }}</h1>
 {% call macros::flash(flash) %}{% endcall %}
 <div id="run-live" data-live>
-<p>{{ run.state }}，{{ run.when }}{% if !run.lasted.is_empty() %}，執行 {{ run.lasted }}{% endif %}{% if !run.agent.is_empty() %}，由 {{ run.agent }} 執行{% endif %}</p>
+<p>{{ run.state }}，{{ run.when }}{% if !run.lasted.is_empty() %}，執行 {{ run.lasted }}{% endif %}{% if !run.agent.is_empty() %}，由 {{ run.agent }} 執行{% endif %}{% if !run.account.is_empty() %}，來自{{ run.account }}{% endif %}</p>
 <h2>訊息</h2><pre>{{ run.prompt }}</pre>
 {% if !run.missing.is_empty() %}<h2>這次無法使用的連接器</h2><ul>{% for m in run.missing %}<li>{{ m }}</li>{% endfor %}</ul>{% endif %}
 {% if !approvals.is_empty() %}<h2>權限請求</h2>

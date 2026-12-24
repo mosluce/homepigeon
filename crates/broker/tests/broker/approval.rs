@@ -1,5 +1,6 @@
-use homepigeon_broker::{PUSH, Push};
+use homepigeon_broker::Push;
 use homepigeon_core::channel::SendError;
+use homepigeon_store::Note;
 
 use super::{delivery::quick, *};
 
@@ -20,7 +21,7 @@ impl Fixture {
 
     async fn asked(&self, number: usize) {
         let since = Instant::now();
-        while self.store.pending_approvals().unwrap().len() != number {
+        while self.store.pending_approvals(&self.id).unwrap().len() != number {
             assert!(since.elapsed() < Duration::from_secs(5));
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -182,7 +183,10 @@ async fn the_console_can_decide() {
     f.say("ask ls").await;
     f.sees(&[&asks("ls")]).await;
     let broker = f.broker.as_ref().unwrap();
-    let id = f.store.pending_approvals().unwrap()[0].request.id.clone();
+    let id = f.store.pending_approvals(&f.id).unwrap()[0]
+        .request
+        .id
+        .clone();
     assert!(broker.decide(id.clone(), true).await.unwrap());
     assert!(!broker.decide(id, false).await.unwrap());
     f.settled("pending", 1).await;
@@ -197,7 +201,9 @@ async fn requests_are_pushed_only_if_the_owner_wants_that() {
         (Push::ApprovalsAndResults, 1),
     ] {
         let f = Fixture::with(quick(100)).await;
-        f.store.set_setting(PUSH, push.as_setting()).unwrap();
+        f.store
+            .set_note(&f.id, Note::Push, push.as_setting())
+            .unwrap();
         f.say("late ls").await;
         f.sees(&["處理中"]).await;
         f.agent.release.notify_one();

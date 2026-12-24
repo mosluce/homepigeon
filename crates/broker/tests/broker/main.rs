@@ -1,5 +1,6 @@
 mod approval;
 mod delivery;
+mod side_by_side;
 
 use std::{
     collections::VecDeque,
@@ -22,7 +23,7 @@ use homepigeon_core::{
     sensitive::Sensitive,
     testing::FakeChannel,
 };
-use homepigeon_store::{Choice, Gatekeeper, Saved, Store};
+use homepigeon_store::{Choice, Gatekeeper, LineAccount, Linked, Saved, Store};
 use tokio::{sync::Notify, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
@@ -145,9 +146,11 @@ impl Platforms for Programs {
     }
 }
 
+/// One official account with its broker.
 struct Fixture {
-    dir: tempfile::TempDir,
-    work: tempfile::TempDir,
+    id: ChannelId,
+    dir: Arc<tempfile::TempDir>,
+    work: Arc<tempfile::TempDir>,
     store: Arc<Store>,
     gatekeeper: Gatekeeper,
     agent: Arc<ScriptedAgent>,
@@ -169,21 +172,49 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(dir.path()).unwrap());
         let work = tempfile::tempdir().unwrap();
+        let agents = [Arc::default(), Arc::default()];
+        Self::build("line", "甲", limits, dir.into(), work.into(), store, agents).await
+    }
+
+    /// Another account on the same computer, with an agent of its own.
+    async fn beside(&self, id: &str, agent: &str) -> Self {
+        let (dir, work) = (self.dir.clone(), self.work.clone());
+        let agents = [self.agent.clone(), self.other.clone()];
+        let store = self.store.clone();
+        Self::build(id, agent, self.limits, dir, work, store, agents).await
+    }
+
+    async fn build(
+        id: &str,
+        agent_name: &str,
+        limits: Limits,
+        dir: Arc<tempfile::TempDir>,
+        work: Arc<tempfile::TempDir>,
+        store: Arc<Store>,
+        [agent, other]: [Arc<ScriptedAgent>; 2],
+    ) -> Self {
+        let channel = ChannelId::new(id);
         let mut f = Self {
-            gatekeeper: Gatekeeper::new(store.clone(), "paired").unwrap(),
+            gatekeeper: Gatekeeper::new(store.clone(), channel.clone(), "paired").unwrap(),
+            id: channel,
             dir,
             store,
-            agent: Arc::default(),
-            other: Arc::default(),
-            channel: Arc::new(FakeChannel::new("line")),
+            agent,
+            other,
+            channel: Arc::new(FakeChannel::new(id)),
             limits,
             broker: None,
             running: None,
             events: Mutex::default(),
             work,
         };
-        let line = ChannelId::new("line");
-        f.add("甲", "main", Some(&line));
+        let answers = f.add(agent_name, "main");
+        let account = LineAccount {
+            channel: f.id.clone(),
+            ..LineAccount::new(id.into(), id.into(), id.into())
+        };
+        let linked = f.store.add_line_account(&account, answers).unwrap();
+        assert_eq!(linked, Linked::Done);
         f.start();
         f.pair("me").await;
         f
@@ -194,9 +225,9 @@ impl Fixture {
         assert_eq!(saved, Saved::Done(1));
     }
 
-    fn add(&self, name: &str, kind: &str, first_for: Option<&ChannelId>) -> i64 {
+    fn add(&self, name: &str, kind: &str) -> i64 {
         let dir = self.work.path();
-        match self.store.add_agent(name, kind, dir, first_for).unwrap() {
+        match self.store.add_agent(name, kind, dir).unwrap() {
             Saved::Done(id) => id,
             other => panic!("{other:?}"),
         }
@@ -204,8 +235,7 @@ impl Fixture {
 
     async fn choose(&self, agent: i64) -> Choice {
         let broker = self.broker.as_ref().unwrap();
-        let line = ChannelId::new("line");
-        broker.choose_agent(line, agent, true).await.unwrap()
+        broker.choose_agent(agent, true).await.unwrap()
     }
 
     fn start(&mut self) {
@@ -217,7 +247,7 @@ impl Fixture {
                 main: self.agent.clone(),
                 other: self.other.clone(),
             }),
-            vec![self.channel.clone()],
+            self.channel.clone(),
             self.limits,
         ));
         self.broker = Some(broker.clone());
@@ -251,7 +281,10 @@ impl Fixture {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         self.sql()
-            .execute("DELETE FROM outbox WHERE body = 'paired'", [])
+            .execute(
+                "DELETE FROM outbox WHERE body = 'paired' AND channel_id = ?1",
+                [self.id.as_str()],
+            )
             .unwrap();
     }
 
@@ -272,7 +305,7 @@ impl Fixture {
         };
         let event = Inbound {
             event_id: EventId::new(number.to_string()),
-            channel: ChannelId::new("line"),
+            channel: self.id.clone(),
             sender: SenderId::new(user),
             chat: ChatId::new(user),
             chat_kind: ChatKind::Direct,
@@ -292,9 +325,11 @@ impl Fixture {
     fn outbox(&self) -> Vec<String> {
         let connection = self.sql();
         let mut query = connection
-            .prepare("SELECT body FROM outbox ORDER BY id")
+            .prepare("SELECT body FROM outbox WHERE channel_id = ?1 ORDER BY id")
             .unwrap();
-        let rows = query.query_map([], |row| row.get(0)).unwrap();
+        let rows = query
+            .query_map([self.id.as_str()], |row| row.get(0))
+            .unwrap();
         rows.map(Result::unwrap).collect()
     }
 
@@ -307,7 +342,12 @@ impl Fixture {
             if found.len() >= starts.len() {
                 let same = found.iter().zip(starts).all(|(f, s)| f.starts_with(s));
                 assert!(found.len() == starts.len() && same, "{found:?}");
-                self.sql().execute("DELETE FROM outbox", []).unwrap();
+                self.sql()
+                    .execute(
+                        "DELETE FROM outbox WHERE channel_id = ?1",
+                        [self.id.as_str()],
+                    )
+                    .unwrap();
                 return found;
             }
             assert!(since.elapsed() < Duration::from_secs(5), "only {found:?}");
@@ -332,9 +372,11 @@ impl Fixture {
     fn states(&self) -> Vec<String> {
         let connection = self.sql();
         let mut query = connection
-            .prepare("SELECT state FROM runs ORDER BY id")
+            .prepare("SELECT state FROM runs WHERE channel_id = ?1 ORDER BY id")
             .unwrap();
-        let rows = query.query_map([], |row| row.get(0)).unwrap();
+        let rows = query
+            .query_map([self.id.as_str()], |row| row.get(0))
+            .unwrap();
         rows.map(Result::unwrap).collect()
     }
 }
@@ -533,7 +575,7 @@ async fn another_agent_starts_only_after_the_one_before_has_ended() {
     for (prompt, stopped) in [("hang", 2), ("stubborn", 2), ("ask x", 2), ("", 0)] {
         let f = Fixture::new().await;
         // The same program, so that a mixed-up conversation would show.
-        let next = f.add("乙", "main", None);
+        let next = f.add("乙", "main");
         f.say("before").await;
         f.expect(&["echo before"]).await;
         if !prompt.is_empty() {
@@ -562,7 +604,7 @@ async fn another_agent_starts_only_after_the_one_before_has_ended() {
 #[tokio::test]
 async fn coming_back_to_an_agent_starts_a_new_conversation() {
     let mut f = Fixture::new().await;
-    let next = f.add("乙", "other", None);
+    let next = f.add("乙", "other");
     f.say("a").await;
     f.expect(&["echo a"]).await;
     f.choose(next).await;

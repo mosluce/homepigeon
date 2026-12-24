@@ -5,7 +5,7 @@
 > 狀態：開發初期。已在 macOS 上以真實的 LINE 官方帳號完成對話與權限核准，尚未在其他平台實測。目前的版本都是測試版本，見 [Releases](https://github.com/mosluce/homepigeon/releases) 與[變更紀錄](CHANGELOG.md)。規格見 [`openspec/specs/`](openspec/specs/)。
 
 - 技術棧：Rust，單一執行檔，支援 Windows、Linux、macOS
-- MVP：LINE 一對一聊天 + 一或多個使用 Claude Code 或 Codex 的 agent + cloudflared tunnel
+- MVP：一或多個 LINE 官方帳號的一對一聊天 + 一或多個使用 Claude Code 或 Codex 的 agent + cloudflared tunnel
 - 規格流程：OpenSpec（`openspec list`、`openspec validate --all --strict`）
 
 ## 文件
@@ -32,7 +32,7 @@ cargo deny check
 |---|---|
 | `core` | 領域型別，`Channel` / `Agent` / `Tunnel` traits，測試用 fake |
 | `store` | SQLite、升級與備份、保留期限、祕密儲存 |
-| `broker` | 排隊與執行 agent，把結果送達擁有者，處理 `/new`、`/stop`、`/status`、時限與中斷 |
+| `broker` | 每個官方帳號一個：排隊與執行 agent，把結果送達擁有者，處理 `/new`、`/stop`、`/status`、時限與中斷 |
 | `channel-line` | LINE webhook、Messaging API、rich menu、Markdown 轉純文字與切分 |
 | `agent-claude` | 尋找並執行 Claude Code、解析輸出、終止 process tree |
 | `agent-codex` | 尋找並執行 Codex，以 `codex app-server` 溝通並轉交權限請求 |

@@ -4,6 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use homepigeon_core::{
     agent::{ApprovalId, ApprovalRequest, ToolServer},
+    channel::ChannelId,
     sensitive::Sensitive,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -34,6 +35,10 @@ pub struct RunRecord {
     /// The name of the agent. Runs of old versions have none.
     pub agent: Option<String>,
     pub agent_removed: bool,
+    pub channel: ChannelId,
+    /// The name of the official account.
+    pub account: Option<String>,
+    pub account_removed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,9 +60,11 @@ pub struct RunDetails {
 }
 
 const SELECT: &str = "SELECT runs.id, state, body, runs.created_at, started_at, finished_at,
-            coalesce(agents.name, removed_agent), agents.name IS NULL AND removed_agent IS NOT NULL
+            coalesce(agents.name, removed_agent), agents.name IS NULL AND removed_agent IS NOT NULL,
+            runs.channel_id, line_accounts.name, removed_at IS NOT NULL
      FROM runs JOIN events ON events.id = runs.event_id
-               LEFT JOIN agents ON agents.id = runs.agent_id";
+               LEFT JOIN agents ON agents.id = runs.agent_id
+               LEFT JOIN line_accounts ON line_accounts.channel_id = runs.channel_id";
 
 impl Store {
     /// The newest first, starting below the id `before` if it is given.
@@ -74,12 +81,18 @@ impl Store {
             .collect()
     }
 
-    pub fn running_run(&self) -> Result<Option<RunRecord>> {
+    /// Of every channel.
+    pub fn running_runs(&self) -> Result<Vec<RunRecord>> {
         let connection = self.connection();
-        let run = connection
-            .query_row(&format!("{SELECT} WHERE state = 'running'"), [], read_run)
-            .optional()?;
-        run.map(|run| with_missing(&connection, run)).transpose()
+        let mut query = connection.prepare_cached(&format!(
+            "{SELECT} WHERE state = 'running' ORDER BY runs.id"
+        ))?;
+        let runs = query
+            .query_map([], read_run)?
+            .collect::<Result<Vec<_>, _>>()?;
+        runs.into_iter()
+            .map(|run| with_missing(&connection, run))
+            .collect()
     }
 
     pub fn run_details(&self, run: i64) -> Result<Option<RunDetails>> {
@@ -144,6 +157,9 @@ fn read_run(row: &Row<'_>) -> rusqlite::Result<RunRecord> {
         missing: Vec::new(),
         agent: row.get(6)?,
         agent_removed: row.get(7)?,
+        channel: ChannelId::new(row.get::<_, String>(8)?),
+        account: row.get(9)?,
+        account_removed: row.get(10)?,
     })
 }
 

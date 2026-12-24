@@ -1,6 +1,7 @@
 use homepigeon_core::channel::{ChatKind, EventId, ReplyHandle};
 
 use super::*;
+use crate::tests::{line, link};
 
 const NOTICE: &str = "paired!";
 
@@ -14,8 +15,9 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(dir.path()).unwrap());
+        link(&store, "line");
         Self {
-            gatekeeper: Gatekeeper::new(store.clone(), NOTICE).unwrap(),
+            gatekeeper: Gatekeeper::new(store.clone(), line(), NOTICE).unwrap(),
             store,
             dir,
         }
@@ -35,7 +37,7 @@ impl Fixture {
         let code = self.code();
         self.say(&format!("pair-{user}-{code}"), user, &code);
         assert_eq!(self.owner().as_deref(), Some(user));
-        let event = self.store.next_event().unwrap().unwrap();
+        let event = self.store.next_event(&line()).unwrap().unwrap();
         self.store.finish_event(event.id).unwrap();
         self.sql("DELETE FROM outbox");
     }
@@ -53,12 +55,15 @@ impl Fixture {
     fn owner(&self) -> Option<String> {
         let current = self.gatekeeper.owner().borrow().clone();
         // What is announced must be what is stored.
-        assert_eq!(read_owner(&self.store.connection()).unwrap(), current);
-        current.map(|o| o.sender.as_str().to_string())
+        assert_eq!(
+            read_owner(&self.store.connection(), &line()).unwrap(),
+            current
+        );
+        current.map(|owner| owner.as_str().to_string())
     }
 
     fn next_body(&self) -> Option<InboundBody> {
-        Some(self.store.next_event().unwrap()?.body)
+        Some(self.store.next_event(&line()).unwrap()?.body)
     }
 
     fn sql(&self, statements: &str) {
@@ -147,7 +152,7 @@ fn the_right_code_pairs_and_is_not_passed_on() {
     assert_eq!(f.owner().as_deref(), Some("me"));
     assert!(changes.has_changed().unwrap());
     assert_eq!(f.gatekeeper.pairing_status(), PairingStatus::Idle);
-    let stored = f.store.next_event().unwrap().unwrap();
+    let stored = f.store.next_event(&line()).unwrap().unwrap();
     assert_eq!(
         stored.body,
         InboundBody::Action(Sensitive::new(PAIRED_ACTION.into()))
@@ -164,11 +169,8 @@ fn the_right_code_pairs_and_is_not_passed_on() {
     assert_eq!(f.next_body(), None);
     assert_eq!(f.count("outbox"), 1);
 
-    let reopened = Gatekeeper::new(f.store.clone(), NOTICE).unwrap();
-    assert_eq!(
-        reopened.owner().borrow().as_ref().unwrap().sender.as_str(),
-        "me"
-    );
+    let reopened = Gatekeeper::new(f.store.clone(), line(), NOTICE).unwrap();
+    assert_eq!(reopened.owner().borrow().as_ref().unwrap().as_str(), "me");
 }
 
 #[test]
@@ -273,10 +275,10 @@ fn queue(f: &Fixture, event: i64) -> i64 {
 /// Gives `old` one of everything.
 fn add_work(f: &Fixture) {
     f.say("queued", "old", "a");
-    let queued = f.store.next_event().unwrap().unwrap();
+    let queued = f.store.next_event(&line()).unwrap().unwrap();
     queue(f, queued.id);
     f.say("done", "old", "b");
-    let done = f.store.next_event().unwrap().unwrap();
+    let done = f.store.next_event(&line()).unwrap().unwrap();
     let run = queue(f, done.id);
     f.say("unread", "old", "c");
     f.sql(&format!(

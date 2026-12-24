@@ -12,6 +12,7 @@
 {% for a in approvals %}
 <div class="card">
 <p>{{ a.agent }}想使用 <strong>{{ a.tool }}</strong>：</p>
+{% if !a.account.is_empty() %}<p class="muted">官方帳號：{{ a.account }}</p>{% endif %}
 <pre>{{ a.input }}</pre>
 <form class="row" method="post" action="decide"><input type="hidden" name="id" value="{{ a.id }}">
 <button name="decision" value="allow">允許這一次</button><button class="danger" name="decision" value="deny">拒絕</button></form>
@@ -19,15 +20,17 @@
 {% endfor %}
 {% endif %}
 <h2>目前的工作</h2>
-{% if let Some(r) = running.as_ref() %}
+{% for r in running %}
 <ul class="parts">{% call macros::run(r) %}{% endcall %}</ul>
 <form method="post" action="stop"><input type="hidden" name="run" value="{{ r.id }}"><button class="danger">停止這個工作</button></form>
-{% else %}<p>沒有執行中的工作。</p>{% endif %}
-{% if queued > 0 %}<p>排隊中：{{ queued }} 則</p>{% endif %}
+{% else %}<p>沒有執行中的工作。</p>{% endfor %}
+{% for account in accounts %}{% if account.queued > 0 %}<p>{% if accounts.len() > 1 %}「{{ account.name }}」{% endif %}排隊中：{{ account.queued }} 則</p>{% endif %}{% endfor %}
 </div>
 <div id="parts-live" data-live>
 <h2>連線</h2>
 <ul class="parts">{% for part in parts %}{% call macros::part(part) %}{% endcall %}{% endfor %}</ul>
+{% for account in accounts %}<h3><a href="account?id={{ account.id|urlencode }}">{{ account.name }}</a></h3>
+<ul class="parts">{% for part in account.parts %}{% call macros::part(part) %}{% endcall %}{% endfor %}</ul>{% endfor %}
 <h2>最近的工作</h2>
 {% if recent.is_empty() %}<p>還沒有紀錄。</p>{% else %}<ul class="parts">{% for r in recent %}{% call macros::run(r) %}{% endcall %}{% endfor %}</ul>{% endif %}
 </div>

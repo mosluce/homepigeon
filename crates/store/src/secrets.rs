@@ -1,29 +1,32 @@
 //! Credentials for channels and tunnels, kept out of the database.
 
-use homepigeon_core::sensitive::Sensitive;
+use homepigeon_core::{channel::ChannelId, sensitive::Sensitive};
 use keyring::Entry;
+
+use crate::LEGACY_ACCOUNT;
 
 const SERVICE: &str = "homepigeon";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecretName {
-    LineChannelSecret,
-    LineAccessToken,
+    LineChannelSecret(ChannelId),
+    LineAccessToken(ChannelId),
     TunnelToken,
 }
 
 impl SecretName {
-    pub const ALL: [Self; 3] = [
-        Self::LineChannelSecret,
-        Self::LineAccessToken,
-        Self::TunnelToken,
-    ];
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::LineChannelSecret => "line-channel-secret",
-            Self::LineAccessToken => "line-access-token",
-            Self::TunnelToken => "tunnel-token",
+    /// The name it is stored under.
+    pub fn key(&self) -> String {
+        let (name, account) = match self {
+            Self::LineChannelSecret(account) => ("line-channel-secret", account),
+            Self::LineAccessToken(account) => ("line-access-token", account),
+            Self::TunnelToken => return "tunnel-token".into(),
+        };
+        // Stored before there were several.
+        if account.as_str() == LEGACY_ACCOUNT {
+            name.into()
+        } else {
+            format!("{name}-{}", account.as_str())
         }
     }
 }
@@ -42,10 +45,10 @@ pub enum SecretError {
 }
 
 pub trait SecretStore: Send + Sync {
-    fn get(&self, name: SecretName) -> Result<Option<Sensitive<String>>, SecretError>;
-    fn set(&self, name: SecretName, value: &Sensitive<String>) -> Result<(), SecretError>;
+    fn get(&self, name: &SecretName) -> Result<Option<Sensitive<String>>, SecretError>;
+    fn set(&self, name: &SecretName, value: &Sensitive<String>) -> Result<(), SecretError>;
     /// Succeeds if there was nothing to delete.
-    fn delete(&self, name: SecretName) -> Result<(), SecretError>;
+    fn delete(&self, name: &SecretName) -> Result<(), SecretError>;
 }
 
 /// macOS Keychain, Windows Credential Manager or the Linux Secret Service.
@@ -78,22 +81,22 @@ impl SystemKeychain {
 }
 
 impl SecretStore for SystemKeychain {
-    fn get(&self, name: SecretName) -> Result<Option<Sensitive<String>>, SecretError> {
-        match self.entry(name.as_str())?.get_password() {
+    fn get(&self, name: &SecretName) -> Result<Option<Sensitive<String>>, SecretError> {
+        match self.entry(&name.key())?.get_password() {
             Ok(value) => Ok(Some(Sensitive::new(value))),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(error) => Err(convert(error)),
         }
     }
 
-    fn set(&self, name: SecretName, value: &Sensitive<String>) -> Result<(), SecretError> {
-        self.entry(name.as_str())?
+    fn set(&self, name: &SecretName, value: &Sensitive<String>) -> Result<(), SecretError> {
+        self.entry(&name.key())?
             .set_password(value.expose())
             .map_err(convert)
     }
 
-    fn delete(&self, name: SecretName) -> Result<(), SecretError> {
-        match self.entry(name.as_str())?.delete_credential() {
+    fn delete(&self, name: &SecretName) -> Result<(), SecretError> {
+        match self.entry(&name.key())?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(convert(error)),
         }
@@ -195,19 +198,19 @@ mod file {
     }
 
     impl SecretStore for SecretFile {
-        fn get(&self, name: SecretName) -> Result<Option<Sensitive<String>>, SecretError> {
-            Ok(self.read()?.remove(name.as_str()).map(Sensitive::new))
+        fn get(&self, name: &SecretName) -> Result<Option<Sensitive<String>>, SecretError> {
+            Ok(self.read()?.remove(&name.key()).map(Sensitive::new))
         }
 
-        fn set(&self, name: SecretName, value: &Sensitive<String>) -> Result<(), SecretError> {
+        fn set(&self, name: &SecretName, value: &Sensitive<String>) -> Result<(), SecretError> {
             self.update(|values| {
-                values.insert(name.as_str().into(), value.expose().clone());
+                values.insert(name.key(), value.expose().clone());
             })
         }
 
-        fn delete(&self, name: SecretName) -> Result<(), SecretError> {
+        fn delete(&self, name: &SecretName) -> Result<(), SecretError> {
             self.update(|values| {
-                values.remove(name.as_str());
+                values.remove(&name.key());
             })
         }
     }
@@ -217,31 +220,47 @@ mod file {
 mod tests {
     use super::*;
 
+    fn secret_of(account: &str) -> SecretName {
+        SecretName::LineChannelSecret(ChannelId::new(account))
+    }
+
+    fn token_of(account: &str) -> SecretName {
+        SecretName::LineAccessToken(ChannelId::new(account))
+    }
+
+    #[test]
+    fn the_first_account_keeps_the_names_of_its_secrets() {
+        assert_eq!(secret_of("line").key(), "line-channel-secret");
+        assert_eq!(token_of("line").key(), "line-access-token");
+        assert_eq!(token_of("b").key(), "line-access-token-b");
+    }
+
     fn exercise(store: &dyn SecretStore) {
         let secret = |s: &str| Sensitive::new(s.to_string());
-        for name in SecretName::ALL {
-            assert_eq!(store.get(name), Ok(None));
-            store.delete(name).unwrap();
+        for name in [
+            secret_of("line"),
+            token_of("line"),
+            secret_of("b"),
+            token_of("b"),
+        ] {
+            assert_eq!(store.get(&name), Ok(None));
+            store.delete(&name).unwrap();
         }
         // About as long as the tokens we store.
         let token = secret(&"t0k3n+/=".repeat(30));
-        store
-            .set(SecretName::LineAccessToken, &secret("old"))
-            .unwrap();
-        store.set(SecretName::LineAccessToken, &token).unwrap();
-        store
-            .set(SecretName::LineChannelSecret, &secret("other"))
-            .unwrap();
-        assert_eq!(store.get(SecretName::LineAccessToken), Ok(Some(token)));
-        assert_eq!(store.get(SecretName::TunnelToken), Ok(None));
+        store.set(&token_of("line"), &secret("old")).unwrap();
+        store.set(&token_of("line"), &token).unwrap();
+        store.set(&secret_of("line"), &secret("other")).unwrap();
+        store.set(&token_of("b"), &secret("of another")).unwrap();
+        assert_eq!(store.get(&token_of("line")), Ok(Some(token)));
+        assert_eq!(store.get(&SecretName::TunnelToken), Ok(None));
 
-        store.delete(SecretName::LineAccessToken).unwrap();
-        assert_eq!(store.get(SecretName::LineAccessToken), Ok(None));
-        assert_eq!(
-            store.get(SecretName::LineChannelSecret),
-            Ok(Some(secret("other")))
-        );
-        store.delete(SecretName::LineChannelSecret).unwrap();
+        store.delete(&token_of("line")).unwrap();
+        assert_eq!(store.get(&token_of("line")), Ok(None));
+        assert_eq!(store.get(&secret_of("line")), Ok(Some(secret("other"))));
+        assert_eq!(store.get(&token_of("b")), Ok(Some(secret("of another"))));
+        store.delete(&token_of("b")).unwrap();
+        store.delete(&secret_of("line")).unwrap();
     }
 
     /// CI runs this on all three platforms. It adds and removes entries under a
@@ -259,10 +278,10 @@ mod tests {
 
         let other = SystemKeychain::open("another-installation").unwrap();
         first
-            .set(SecretName::TunnelToken, &Sensitive::new("mine".into()))
+            .set(&SecretName::TunnelToken, &Sensitive::new("mine".into()))
             .unwrap();
-        let seen = other.get(SecretName::TunnelToken);
-        first.delete(SecretName::TunnelToken).unwrap();
+        let seen = other.get(&SecretName::TunnelToken);
+        first.delete(&SecretName::TunnelToken).unwrap();
         assert_eq!(seen, Ok(None));
     }
 
@@ -299,14 +318,14 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let store = SecretFile::new(dir.path(), OwnerConsent);
             let value = Sensitive::new("PRIVATE".to_string());
-            store.set(SecretName::TunnelToken, &value).unwrap();
+            store.set(&SecretName::TunnelToken, &value).unwrap();
             let path = dir.path().join("secrets.json");
             fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
             assert!(matches!(
-                store.get(SecretName::TunnelToken),
+                store.get(&SecretName::TunnelToken),
                 Err(SecretError::File(_))
             ));
-            assert!(store.set(SecretName::TunnelToken, &value).is_err());
+            assert!(store.set(&SecretName::TunnelToken, &value).is_err());
         }
 
         #[test]
@@ -316,9 +335,9 @@ mod tests {
             let path = dir.path().join("secrets.json");
             fs::write(&path, "PRIVATE").unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-            let error = store.get(SecretName::TunnelToken).unwrap_err();
+            let error = store.get(&SecretName::TunnelToken).unwrap_err();
             assert!(!error.to_string().contains("PRIVATE"));
-            assert!(store.delete(SecretName::TunnelToken).is_err());
+            assert!(store.delete(&SecretName::TunnelToken).is_err());
             assert_eq!(fs::read_to_string(path).unwrap(), "PRIVATE");
         }
     }

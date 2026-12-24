@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use homepigeon_core::{
     agent::{ApprovalId, ApprovalRequest, Decision},
-    channel::{Button, Outbound},
+    channel::{Button, ChannelId, Outbound},
     sensitive::Sensitive,
 };
 use homepigeon_store::{Store, StoreError};
@@ -26,6 +26,7 @@ const DENY: &str = "deny:";
 /// Adds a request and waits for the decision.
 pub async fn ask(
     store: Arc<Store>,
+    channel: &ChannelId,
     run: i64,
     request: ApprovalRequest,
     limit: Duration,
@@ -50,9 +51,9 @@ pub async fn ask(
         }
         if !matches!(timeout_at(deadline, decided.changed()).await, Ok(Ok(()))) {
             // A decision that came just before this stands, so look again.
-            let late = id.clone();
+            let (channel, late) = (channel.clone(), id.clone());
             blocking(&store, move |store| {
-                store.decide_approval(&late, Decision::TimedOut)
+                store.decide_approval(&channel, &late, Decision::TimedOut)
             })
             .await?;
         }

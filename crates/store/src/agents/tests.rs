@@ -2,12 +2,14 @@ use std::{fs, path::Path};
 
 use homepigeon_core::{
     agent::{ApprovalId, ApprovalRequest, Decision, SessionId},
-    channel::ChannelId,
     sensitive::Sensitive,
 };
 
 use super::*;
-use crate::{Queueing, RunEnd, SavedSession, StartedRun, StoreError, migrate};
+use crate::{
+    Queueing, RunEnd, SavedSession, StartedRun, StoreError, migrate,
+    tests::{line, link},
+};
 
 /// The format before there were agents.
 fn old(dir: &Path, statements: &str) {
@@ -20,10 +22,6 @@ fn set(settings: &[(&str, &str)]) -> String {
         format!("INSERT INTO settings (key, value) VALUES ('{key}', '{value}');")
     };
     settings.iter().map(set).collect()
-}
-
-fn line() -> ChannelId {
-    ChannelId::new("line")
 }
 
 fn texts(store: &Store, query: &str) -> Vec<String> {
@@ -72,7 +70,7 @@ fn an_upgrade_makes_an_agent_of_a_finished_setup() {
     for (settings, agent, sessions, kind) in cases {
         let dir = tempfile::tempdir().unwrap();
         old(dir.path(), &(set(settings) + SESSIONS));
-        let store = Store::open(dir.path()).unwrap();
+        let store = Store::open_with(dir.path(), &migrate::MIGRATIONS[..2]).unwrap();
         let found = store.channel_agent(&line()).unwrap();
         assert_eq!(
             found.as_ref().map(|a| (a.name.as_str(), a.kind.as_str())),
@@ -96,7 +94,14 @@ fn an_upgrade_makes_an_agent_of_a_finished_setup() {
 #[test]
 fn an_upgrade_keeps_the_queue_the_history_and_the_owner() {
     let dir = tempfile::tempdir().unwrap();
-    let mut data = set(&[("agent_kind", "codex"), ("working_dir", "/work")]);
+    let mut data = set(&[
+        ("agent_kind", "codex"),
+        ("working_dir", "/work"),
+        (
+            "line_account",
+            r#"{"user_id":"U","basic_id":"@a","name":"A"}"#,
+        ),
+    ]);
     data += "INSERT INTO owner VALUES (1, 'line', 'me', 1);";
     for (id, state, finished) in [(1, "succeeded", "3"), (2, "queued", "NULL")] {
         data += &format!(
@@ -111,7 +116,7 @@ fn an_upgrade_keeps_the_queue_the_history_and_the_owner() {
     // Who did the finished one is not known.
     assert_eq!(agents, [Some("Codex"), None]);
     assert!(history.iter().all(|run| !run.agent_removed));
-    let run = store.start_next_run().unwrap().unwrap();
+    let run = store.start_next_run(&line()).unwrap().unwrap();
     assert_eq!(run.agent.unwrap().name, "Codex");
     assert_eq!(run.took_over, None);
     assert_eq!(texts(&store, "SELECT sender_id FROM owner"), ["me"]);
@@ -152,15 +157,12 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        let add = |name, first: bool| {
-            let channel = line();
-            let channel = first.then_some(&channel);
-            match store.add_agent(name, "claude", Path::new("/work"), channel) {
-                Ok(Saved::Done(id)) => id,
-                other => panic!("{other:?}"),
-            }
+        let a = link(&store, "line");
+        store.change_agent(a, "a", Path::new("/work")).unwrap();
+        let b = match store.add_agent("b", "claude", Path::new("/work")) {
+            Ok(Saved::Done(id)) => id,
+            other => panic!("{other:?}"),
         };
-        let (a, b) = (add("a", true), add("b", false));
         Self {
             _dir: dir,
             store,
@@ -183,7 +185,7 @@ impl Fixture {
     }
 
     fn start(&self) -> StartedRun {
-        self.store.start_next_run().unwrap().unwrap()
+        self.store.start_next_run(&line()).unwrap().unwrap()
     }
 
     fn choose(&self, id: i64, consent: bool) -> Choice {
@@ -221,14 +223,16 @@ fn another_agent_takes_over_only_with_consent_and_from_the_start() {
     assert_eq!(f.choose(f.b, false), Choice::WouldStop(2));
     // So far nothing has happened.
     assert!(f.store.is_running(running).unwrap());
-    let pending = f.store.pending_approvals().unwrap();
+    let pending = f.store.pending_approvals(&line()).unwrap();
     assert_eq!(pending[0].agent.as_deref(), Some("a"));
     assert_eq!(f.store.channel_agent(&line()).unwrap().unwrap().id, f.a);
 
     assert_eq!(f.choose(f.b, true), Choice::Changed(2));
     assert!(!f.store.is_running(running).unwrap());
-    assert!(f.store.start_next_run().unwrap().is_none());
-    let allowed = f.store.decide_approval(&request.id, Decision::Allow);
+    assert!(f.store.start_next_run(&line()).unwrap().is_none());
+    let allowed = f
+        .store
+        .decide_approval(&line(), &request.id, Decision::Allow);
     assert!(!allowed.unwrap());
     // What the old agent still says about them is dropped, but not what it
     // finished before.
@@ -270,7 +274,7 @@ fn a_change_that_fails_halfway_changes_nothing() {
 fn names_are_unique_and_the_agent_in_use_stays() {
     let f = Fixture::new();
     let dir = Path::new("/other");
-    let taken = f.store.add_agent("A", "codex", dir, None).unwrap();
+    let taken = f.store.add_agent("A", "codex", dir).unwrap();
     assert_eq!(taken, Saved::NameTaken);
     assert_eq!(
         f.store.change_agent(f.b, "a", dir).unwrap(),
@@ -295,6 +299,6 @@ fn names_are_unique_and_the_agent_in_use_stays() {
     assert_eq!(history[0].agent.as_deref(), Some("a"));
     assert!(history[0].agent_removed);
     // A later agent never gets the old id.
-    let next = f.store.add_agent("c", "claude", dir, None).unwrap();
+    let next = f.store.add_agent("c", "claude", dir).unwrap();
     assert!(matches!(next, Saved::Done(id) if id > f.b));
 }

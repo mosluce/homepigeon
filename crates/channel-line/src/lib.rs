@@ -7,7 +7,7 @@ mod message;
 pub mod rich_menu;
 mod webhook;
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use homepigeon_core::{
@@ -16,35 +16,32 @@ use homepigeon_core::{
     },
     sensitive::Sensitive,
 };
-use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use crate::client::Client;
+pub use crate::webhook::{Webhooks, webhook_path};
 
-/// Path of the webhook below the public URL.
-pub const WEBHOOK_PATH: &str = "/line/webhook";
-
+/// One official account.
 pub struct LineChannel {
     id: ChannelId,
     channel_secret: Sensitive<String>,
     client: Client,
-    listener: Mutex<Option<TcpListener>>,
+    webhooks: Arc<Webhooks>,
 }
 
 impl LineChannel {
-    /// `listener` is what the tunnel exposes. It serves the webhook and a
-    /// health check, and nothing else.
+    /// Receives through `webhooks`, which someone else has to serve.
     pub fn new(
         id: ChannelId,
         channel_secret: Sensitive<String>,
         client: Client,
-        listener: TcpListener,
+        webhooks: Arc<Webhooks>,
     ) -> Self {
         Self {
             id,
             channel_secret,
             client,
-            listener: Mutex::new(Some(listener)),
+            webhooks,
         }
     }
 }
@@ -60,17 +57,10 @@ impl Channel for LineChannel {
         sink: Arc<dyn EventSink>,
         shutdown: CancellationToken,
     ) -> Result<(), ChannelError> {
-        let listener = self
-            .listener
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .ok_or_else(|| ChannelError("it was already started".into()))?;
-        let router = webhook::router(self.id.clone(), self.channel_secret.clone(), sink);
-        axum::serve(listener, router)
-            .with_graceful_shutdown(shutdown.cancelled_owned())
-            .await
-            .map_err(|error| ChannelError(error.to_string()))
+        let (id, secret) = (self.id.clone(), self.channel_secret.clone());
+        let _open = self.webhooks.open(id, secret, sink)?;
+        shutdown.cancelled().await;
+        Ok(())
     }
 
     fn paginate(&self, markdown: &str) -> Vec<String> {

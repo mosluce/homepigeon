@@ -8,8 +8,10 @@
 {% if !f.text.is_empty() %}<p class="flash{% if f.error %} bad{% endif %}" role="status">{{ f.text }}</p>{% endif %}
 {% endmacro %}
 
+{% macro level(l) %}{% if l == "ok" %}正常{% elif l == "bad" %}異常{% elif l == "busy" %}進行中{% elif l == "todo" %}待處理{% elif l == "note" %}提醒{% else %}未啟用{% endif %}{% endmacro %}
+
 {% macro part(p) %}
-<li class="{{ p.level }}"><span class="level">{% if p.level == "ok" %}正常{% elif p.level == "bad" %}異常{% elif p.level == "busy" %}進行中{% elif p.level == "todo" %}待處理{% elif p.level == "note" %}提醒{% else %}未啟用{% endif %}</span>
+<li class="{{ p.level }}"><span class="level">{% call level(p.level) %}{% endcall %}</span>
 <strong>{{ p.name }}</strong>　{{ p.text }}
 {% if !p.hint.is_empty() %}<br><span class="muted">{{ p.hint }}</span>{% endif %}</li>
 {% endmacro %}
@@ -22,5 +24,5 @@
 
 {% macro run(r) %}
 <li class="{{ r.level }}"><a class="prompt" href="run?id={{ r.id }}">{{ r.prompt }}</a>
-<span class="level">{{ r.state }}</span> <span class="muted">{{ r.when }}{% if !r.lasted.is_empty() %}，執行 {{ r.lasted }}{% endif %}{% if !r.agent.is_empty() %}，{{ r.agent }}{% endif %}</span></li>
+<span class="level">{{ r.state }}</span> <span class="muted">{{ r.when }}{% if !r.lasted.is_empty() %}，執行 {{ r.lasted }}{% endif %}{% if !r.agent.is_empty() %}，{{ r.agent }}{% endif %}{% if !r.account.is_empty() %}，來自{{ r.account }}{% endif %}</span></li>
 {% endmacro %}

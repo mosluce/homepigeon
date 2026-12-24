@@ -1,4 +1,4 @@
-//! Turns the owner's messages into agent runs, one at a time.
+//! Turns the owner's messages into agent runs, one at a time in each channel.
 //!
 //! Every answer goes to the outbox, so none is lost if it cannot be delivered
 //! right away.
@@ -22,11 +22,10 @@ use homepigeon_core::{
         ApprovalId, ApprovalRequest, Decision, Platforms, RunHost, RunRequest, SessionId,
         ToolServer,
     },
-    channel::{Channel, ChannelId, InboundBody},
+    channel::{Channel, ChannelId, InboundBody, SenderId},
 };
 use homepigeon_store::{
-    Choice, Gatekeeper, Owner, Queueing, RunEnd, SavedSession, StartedRun, Store, StoreError,
-    StoredEvent,
+    Choice, Gatekeeper, Queueing, RunEnd, SavedSession, StartedRun, Store, StoreError, StoredEvent,
 };
 use tokio::sync::{Mutex, Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -34,7 +33,7 @@ use tokio_util::sync::CancellationToken;
 use crate::delivery::Ticket;
 pub use crate::{
     approval::{show_input, visible},
-    delivery::{PUSH, PUSH_QUOTA_EXHAUSTED, Push},
+    delivery::Push,
     text::agent_error,
 };
 
@@ -65,11 +64,13 @@ impl Default for Limits {
     }
 }
 
+/// Serves one channel. Several work side by side without waiting for each other,
+/// because all they share is the store and the agent programs.
 pub struct Broker {
     store: Arc<Store>,
+    channel: Arc<dyn Channel>,
     gatekeeper: Gatekeeper,
     platforms: Arc<dyn Platforms>,
-    channels: Vec<Arc<dyn Channel>>,
     limits: Limits,
     /// Locked while a run is being started, so `/stop` cannot miss it.
     current: Mutex<Option<Current>>,
@@ -96,18 +97,19 @@ enum StopReason {
 }
 
 impl Broker {
+    /// `gatekeeper` must be the one of the same channel.
     pub fn new(
         store: Arc<Store>,
         gatekeeper: Gatekeeper,
         platforms: Arc<dyn Platforms>,
-        channels: Vec<Arc<dyn Channel>>,
+        channel: Arc<dyn Channel>,
         limits: Limits,
     ) -> Self {
         Self {
             store,
             gatekeeper,
             platforms,
-            channels,
+            channel,
             limits,
             current: Mutex::default(),
             queued: Notify::new(),
@@ -121,11 +123,11 @@ impl Broker {
     pub async fn run(&self, shutdown: CancellationToken) -> Result<(), StoreError> {
         let waiting = self.limits.waiting;
         let (uncertain, interrupted, expired) = self
-            .db(move |store| {
+            .in_channel(move |store, channel| {
                 Ok((
-                    store.release_claims()?,
-                    store.interrupt_running(text::INTERRUPTED)?,
-                    store.expire_waiting(SystemTime::now(), waiting, text::EXPIRED)?,
+                    store.release_claims(channel)?,
+                    store.interrupt_running(channel, text::INTERRUPTED)?,
+                    store.expire_waiting(channel, SystemTime::now(), waiting, text::EXPIRED)?,
                 ))
             })
             .await?;
@@ -152,7 +154,8 @@ impl Broker {
     }
 
     /// Decides a permission request in the name of the owner, for the local
-    /// console. Returns `false` if it had already been decided.
+    /// console. Returns `false` if it had already been decided, or comes
+    /// from another channel.
     pub async fn decide(&self, id: ApprovalId, allow: bool) -> Result<bool, StoreError> {
         let decision = if allow {
             Decision::Allow
@@ -160,7 +163,7 @@ impl Broker {
             Decision::Deny
         };
         let decided = self
-            .db(move |store| store.decide_approval(&id, decision))
+            .in_channel(move |store, channel| store.decide_approval(channel, &id, decision))
             .await?;
         self.decided.send_replace(());
         Ok(decided)
@@ -174,24 +177,19 @@ impl Broker {
             return Ok(false);
         };
         // From here on nothing can be approved.
-        self.db(Store::void_approvals).await?;
+        self.in_channel(Store::void_approvals).await?;
         current.stop.cancel();
         self.decided.send_replace(());
         Ok(true)
     }
 
-    /// Lets another agent answer in a channel, for the local console. The one
-    /// before is stopped, and nothing else starts until it has ended.
-    pub async fn choose_agent(
-        &self,
-        channel: ChannelId,
-        agent: i64,
-        consent: bool,
-    ) -> Result<Choice, StoreError> {
+    /// Lets another agent answer in the channel, for the local console. The one
+    /// before is stopped, and nothing else starts there until it has ended.
+    pub async fn choose_agent(&self, agent: i64, consent: bool) -> Result<Choice, StoreError> {
         // Held, so that no run starts in between without being noticed.
         let current = self.current.lock().await;
         let choice = self
-            .db(move |store| store.choose_agent(&channel, agent, consent))
+            .in_channel(move |store, channel| store.choose_agent(channel, agent, consent))
             .await?;
         if let (Choice::Changed(_), Some(run)) = (choice, &*current) {
             let id = run.id;
@@ -214,13 +212,22 @@ impl Broker {
             .expect("the store does not panic")
     }
 
+    /// For queries that are limited to the channel.
+    async fn in_channel<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Store, &ChannelId) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
+        let channel = self.channel.id().clone();
+        self.db(move |store| work(store, &channel)).await
+    }
+
     async fn handle_events(
         &self,
         tickets: &mpsc::UnboundedSender<Ticket>,
         shutdown: &CancellationToken,
     ) {
         while !shutdown.is_cancelled() {
-            let handled = match self.db(Store::next_event).await {
+            let handled = match self.in_channel(Store::next_event).await {
                 Ok(Some(mut event)) => {
                     // Passed on only after the event is marked as handled, so
                     // a restart cannot use the same handle again.
@@ -267,16 +274,19 @@ impl Broker {
                 }
                 "/status" => {
                     let since = self.current.lock().await.as_ref().map(|run| run.since);
-                    let channel = event.channel.clone();
                     let (work, agent) = self
-                        .db(move |store| Ok((store.workload()?, store.channel_agent(&channel)?)))
+                        .in_channel(|store, channel| {
+                            Ok((store.workload(channel)?, store.channel_agent(channel)?))
+                        })
                         .await?;
                     let agent = agent.as_ref().map(|agent| agent.name.as_str());
                     text::status(since.map(|since| since.elapsed()), work, agent)
                 }
                 // Only a button says which request is meant. The request is
                 // shown again, and the agent does not get to see this.
-                text::ALLOW | text::DENY if self.db(Store::workload).await?.approvals > 0 => {
+                text::ALLOW | text::DENY
+                    if self.in_channel(Store::workload).await?.approvals > 0 =>
+                {
                     return self.db(move |store| store.finish_event(id)).await.map(drop);
                 }
                 // This includes `/new`, which must wait for earlier messages.
@@ -323,7 +333,7 @@ impl Broker {
             // A change from here on is noticed during the run.
             owner.mark_unchanged();
             let mut current = self.current.lock().await;
-            match self.db(Store::start_next_run).await {
+            match self.in_channel(Store::start_next_run).await {
                 Ok(Some(run)) => {
                     let stop = CancellationToken::new();
                     *current = Some(Current {
@@ -392,7 +402,7 @@ impl Broker {
         &self,
         run: StartedRun,
         stop: &CancellationToken,
-        owner: &mut watch::Receiver<Option<Owner>>,
+        owner: &mut watch::Receiver<Option<SenderId>>,
         shutdown: &CancellationToken,
     ) -> (RunEnd, String) {
         let Some(profile) = run.agent else {
@@ -429,6 +439,7 @@ impl Broker {
         let cancel = CancellationToken::new();
         let host = Arc::new(Host {
             store: self.store.clone(),
+            channel: self.channel.id().clone(),
             run: run.id,
             working_dir: working_dir.clone(),
             limit: self.limits.approval,
@@ -518,6 +529,7 @@ async fn pause(shutdown: &CancellationToken) {
 
 struct Host {
     store: Arc<Store>,
+    channel: ChannelId,
     run: i64,
     working_dir: PathBuf,
     limit: Duration,
@@ -548,6 +560,7 @@ impl RunHost for Host {
     async fn decide(&self, request: ApprovalRequest) -> Decision {
         let decision = approval::ask(
             self.store.clone(),
+            &self.channel,
             self.run,
             request,
             self.limit,

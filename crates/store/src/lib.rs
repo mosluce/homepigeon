@@ -6,6 +6,7 @@ mod agents;
 mod approvals;
 mod events;
 mod history;
+mod line_accounts;
 mod migrate;
 mod outbox;
 mod owner;
@@ -25,8 +26,9 @@ pub use agents::{AgentProfile, Choice, Removal, Saved};
 pub use approvals::PendingApproval;
 pub use events::{Queueing, StoredEvent};
 pub use history::{Cleaned, Retention};
+pub use line_accounts::{LEGACY_ACCOUNT, LineAccount, Linked, Note};
 pub use outbox::{Claimed, Delivery};
-pub use owner::{Gatekeeper, Owner, PAIRED_ACTION, PairingStatus, StartPairingError};
+pub use owner::{Gatekeeper, PAIRED_ACTION, PairingStatus, StartPairingError};
 pub use records::{ApprovalState, RunDetails, RunRecord, RunState};
 pub use runs::{RunEnd, SavedSession, StartedRun, Workload};
 
@@ -102,15 +104,18 @@ impl Store {
     /// secrets of separate installations apart in the shared OS keychain.
     pub fn installation_id(&self) -> Result<String> {
         const KEY: &str = "installation_id";
-        let mut bytes = [0; 8];
-        getrandom::fill(&mut bytes).expect("the OS random number generator failed");
-        let fresh: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         self.connection().execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO NOTHING",
-            params![KEY, fresh],
+            params![KEY, random_id()],
         )?;
         Ok(self.setting(KEY)?.expect("inserted above"))
     }
+}
+
+fn random_id() -> String {
+    let mut bytes = [0; 8];
+    getrandom::fill(&mut bytes).expect("the OS random number generator failed");
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn millis(duration: Duration) -> i64 {

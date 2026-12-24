@@ -5,7 +5,8 @@
 
 use std::sync::Arc;
 
-use homepigeon_store::{Store, StoreError};
+use homepigeon_core::channel::ChannelId;
+use homepigeon_store::{Note, Store, StoreError};
 use reqwest::{
     Method,
     header::{CONTENT_LENGTH, CONTENT_TYPE},
@@ -24,8 +25,6 @@ const HEIGHT: usize = 600;
 const BUTTONS: [(&str, &str); 3] = [("新對話", "/new"), ("停止", "/stop"), ("狀態", "/status")];
 
 const DEFAULT: &str = "/v2/bot/user/all/richmenu";
-/// The setting with the default menu that ours replaced.
-const REPLACED: &str = "line_rich_menu_replaced";
 
 /// What everyone sees who has no menu of their own.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +92,7 @@ struct Found {
 pub struct RichMenu {
     client: Client,
     store: Arc<Store>,
+    account: ChannelId,
     /// How the names of our menus start.
     prefix: String,
     /// The name of the menu that this version makes.
@@ -100,13 +100,18 @@ pub struct RichMenu {
 }
 
 impl RichMenu {
-    pub async fn new(client: Client, store: Arc<Store>) -> Result<Self, StoreError> {
+    pub async fn new(
+        client: Client,
+        store: Arc<Store>,
+        account: ChannelId,
+    ) -> Result<Self, StoreError> {
         let id = db(&store, Store::installation_id).await?;
         let prefix = format!("homepigeon {id} ");
         let name = format!("{prefix}{}", fingerprint());
         Ok(Self {
             client,
             store,
+            account,
             prefix,
             name,
         })
@@ -136,10 +141,7 @@ impl RichMenu {
                 Shown::Foreign { id, .. } => id.clone(),
                 _ => String::new(),
             };
-            db(&self.store, move |store| {
-                store.set_setting(REPLACED, &replaced)
-            })
-            .await?;
+            self.note_replaced(replaced).await?;
         }
 
         let existing = found.ours.iter().find(|menu| menu.name == self.name);
@@ -177,7 +179,11 @@ impl RichMenu {
     pub async fn remove(&self) -> Result<(), MenuError> {
         let found = self.look().await?;
         if matches!(found.shown, Shown::Ours { .. }) {
-            let replaced = db(&self.store, |store| store.setting(REPLACED)).await?;
+            let account = self.account.clone();
+            let replaced = db(&self.store, move |store| {
+                store.note(&account, Note::MenuReplaced)
+            })
+            .await?;
             let before = found
                 .foreign
                 .iter()
@@ -199,9 +205,17 @@ impl RichMenu {
         for menu in &found.ours {
             self.client.delete_rich_menu(&menu.rich_menu_id).await?;
         }
-        db(&self.store, |store| store.set_setting(REPLACED, "")).await?;
+        self.note_replaced(String::new()).await?;
         tracing::info!("the rich menu was removed");
         Ok(())
+    }
+
+    async fn note_replaced(&self, menu: String) -> Result<(), StoreError> {
+        let account = self.account.clone();
+        db(&self.store, move |store| {
+            store.set_note(&account, Note::MenuReplaced, &menu)
+        })
+        .await
     }
 
     async fn complete(&self, id: &str) -> Result<(), ApiError> {
