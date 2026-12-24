@@ -2,7 +2,6 @@
 
 ## Purpose
 把 agent 的結果送回 LINE 聊天室，優先使用不計費的 reply，保留還沒有送達的結果供擁有者領取，並把內容轉成適合 LINE 顯示的格式與長度。
-
 ## Requirements
 ### Requirement: reply 優先
 系統 SHALL 以 reply message 送出所有回應，每個 reply token MUST 最多使用一次。除非擁有者已開啟 push 通知，系統 MUST NOT 呼叫任何計入 LINE 訊息額度的 API。
@@ -54,15 +53,19 @@
 - **THEN** 系統再次送出同一份結果，不重新執行 agent
 
 ### Requirement: 選擇性的 push 通知
-系統 SHALL 提供預設關閉的 push 通知設定，選項為關閉、只通知權限請求、通知權限請求與完成。開啟時 console MUST 說明 push 會消耗 OA 的訊息額度。
+系統 SHALL 為每個 OA 提供預設關閉的 push 通知設定，選項為關閉、只通知權限請求、通知權限請求與完成。開啟時 console MUST 說明 push 會消耗該 OA 的訊息額度。
 
 #### Scenario: 開啟完成通知
-- **WHEN** 擁有者已開啟完成通知，且執行在處理中訊息送出後才完成
+- **WHEN** 擁有者已開啟 OA 的完成通知，且執行在處理中訊息送出後才完成
 - **THEN** 系統以 push 送出結果
+
+#### Scenario: 只有其中一個開啟
+- **WHEN** 只有「程式助手」開啟通知，而「工作助手」的工作完成
+- **THEN** 系統不為「工作助手」呼叫 push，結果保留為待領結果
 
 #### Scenario: 額度用盡
 - **WHEN** LINE 因額度用盡而拒絕 push
-- **THEN** 結果保留為待領結果，console 顯示額度用盡
+- **THEN** 結果保留為待領結果，console 顯示是哪一個 OA 的額度用盡
 
 ### Requirement: 文字格式與長度
 系統 SHALL 將 agent 的 Markdown 轉為適合 LINE 的純文字，並保留程式碼內容與 URL。單則文字與單次訊息數 MUST 符合 LINE 限制，切分時 MUST NOT 破壞字元。單次 reply 放不下時，MUST 提供「繼續」按鈕取得後續內容。

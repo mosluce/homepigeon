@@ -2,7 +2,6 @@
 
 ## Purpose
 提供 LINE 可以到達的公開網址，而且只公開 webhook 與健康檢查，不公開主控台。網址變動時同步到 LINE，並持續監控連線，在中斷後自動恢復。
-
 ## Requirements
 ### Requirement: 公開 URL 的來源
 系統 SHALL 支援三種公開 URL 來源：cloudflared quick tunnel、使用者的 cloudflared named tunnel，以及使用者自備的 HTTPS URL。選擇 quick tunnel 時，console MUST 說明它適合試用，不保證可用性。
@@ -34,11 +33,15 @@
 - **THEN** 系統回應 404
 
 ### Requirement: 同步 LINE webhook URL
-系統 SHALL 在公開 URL 改變時更新 LINE 的 webhook URL，並以 LINE 的測試功能驗證。若 OA 已設定不是由 broker 設定的 webhook URL，MUST 先顯示原 URL 並取得擁有者同意才覆寫。
+系統 SHALL 以同一個公開 URL 供所有 OA 使用，每個 OA 有自己的 webhook 路徑。公開 URL 改變時 MUST 更新每個 OA 的 webhook URL，並以 LINE 的測試功能驗證。若 OA 已設定不是由 broker 設定的 webhook URL，MUST 先顯示原 URL 並取得擁有者同意才覆寫，且同意只適用於該 OA。
 
 #### Scenario: URL 改變
 - **WHEN** quick tunnel 重新啟動而取得新的 URL
-- **THEN** 系統更新 LINE webhook URL，並在測試通過後將狀態顯示為連線中
+- **THEN** 系統更新每個 OA 的 webhook URL，並在各自測試通過後將狀態顯示為連線中
+
+#### Scenario: 其中一個無法更新
+- **WHEN** 公開 URL 改變，而其中一個 OA 的 access token 已失效
+- **THEN** 其他 OA 完成更新並恢復收發，只有該 OA 顯示需要處理
 
 #### Scenario: 已有其他 webhook
 - **WHEN** OA 已指向其他服務的 webhook URL

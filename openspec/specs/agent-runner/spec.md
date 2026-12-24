@@ -2,7 +2,6 @@
 
 ## Purpose
 以擁有者自己安裝並登入的 agent CLI 執行收到的訊息，並管理工作目錄、對話的延續、佇列、停止與執行時限，讓一次失敗或中斷不影響之後的訊息。
-
 ## Requirements
 ### Requirement: 偵測 agent CLI
 系統 SHALL 偵測使用者安裝的所選 agent（`claude` 或 `codex`）的執行檔與版本，並允許手動指定絕對路徑。找不到、版本過舊或尚未登入時，console MUST 說明問題與處理方式。
@@ -27,7 +26,7 @@
 - **THEN** broker 啟動該 CLI，由 CLI 自行使用其登入狀態
 
 ### Requirement: 執行擁有者的訊息
-系統 SHALL 在擁有者選定的工作目錄中，以非互動模式執行 agent，並載入使用者既有的 MCP 設定。訊息內容 MUST 經由 stdin 傳入，MUST NOT 出現在命令列參數或經過 shell。
+系統 SHALL 在負責該訊息的 agent 的工作目錄中，以它的平台與非互動模式執行，並載入使用者既有的 MCP 設定。訊息內容 MUST 經由 stdin 傳入，MUST NOT 出現在命令列參數或經過 shell。
 
 #### Scenario: 一般訊息
 - **WHEN** 擁有者傳送文字訊息
@@ -53,56 +52,64 @@
 - **THEN** 執行照常開始，console 顯示該 connector 需由使用者在 Claude 重新授權
 
 ### Requirement: 明確指定工作目錄
-系統 SHALL 要求擁有者在 console 明確選擇工作目錄，並 MUST 在確認前說明該目錄中的 hooks 與 MCP 設定會被執行。未選定前 MUST NOT 執行 agent。
+系統 SHALL 要求擁有者在 console 為每個 agent 明確選擇工作目錄，並 MUST 在確認前說明該目錄中的 hooks 與 MCP 設定會被執行。官方帳號沒有指定 agent 時 MUST NOT 執行任何工作。
 
 #### Scenario: 尚未選擇
-- **WHEN** 擁有者已配對但尚未選擇工作目錄，並傳送訊息
+- **WHEN** 擁有者已配對但尚未完成 agent 的設定，並傳送訊息
 - **THEN** 系統回覆需先在 console 完成設定，不啟動 agent
 
 #### Scenario: 目錄已不存在
-- **WHEN** 選定的工作目錄已被移除
-- **THEN** 系統回報錯誤，不改用其他目錄
+- **WHEN** 該 agent 的工作目錄已被移除
+- **THEN** 系統回報錯誤，不改用其他目錄或其他 agent
 
 ### Requirement: 延續對話
-系統 SHALL 讓同一聊天的訊息延續同一個 agent session，重新啟動後亦同。`/new` MUST 開始新的對話。
+系統 SHALL 讓同一聊天的訊息延續同一個 session，重新啟動後亦同。`/new`、更換 agent 與更換工作目錄 MUST 開始新的對話。不同 agent 的對話 MUST NOT 混用。
 
 #### Scenario: 延續上文
-- **WHEN** 擁有者傳送與前一則相關的訊息
+- **WHEN** 擁有者傳送與前一則相關的訊息，且 agent 沒有更換
 - **THEN** agent 能取得前一則的對話內容
 
 #### Scenario: 開始新對話
 - **WHEN** 擁有者傳送 `/new`
 - **THEN** 下一則訊息使用新的 session
 
+#### Scenario: 同一平台的兩個 agent
+- **WHEN** 擁有者在兩個都使用 Claude Code、工作目錄也相同的 agent 之間更換
+- **THEN** 新的 agent 不會接續另一個 agent 的對話
+
+#### Scenario: 更換工作目錄
+- **WHEN** 擁有者修改 agent 的工作目錄後傳送訊息
+- **THEN** 以新的對話開始，並說明原因
+
 #### Scenario: session 已遺失
 - **WHEN** agent 回報要延續的 session 不存在
 - **THEN** 系統告知使用者需以 `/new` 開始新對話，不會無聲地捨棄上文
 
 ### Requirement: 依序執行
-系統 SHALL 同時最多執行一個工作，其餘訊息依收到順序排隊，佇列上限為 10 則。
+系統 SHALL 在每個官方帳號同時最多執行一個工作，該帳號的其餘訊息依收到順序排隊，每個帳號的佇列上限為 10 則。
 
 #### Scenario: 執行中收到新訊息
-- **WHEN** 前一則仍在執行時收到新訊息
+- **WHEN** 前一則仍在執行時，同一個官方帳號收到新訊息
 - **THEN** 新訊息在前一則結束後才執行，且使用者被告知已排隊
 
 #### Scenario: 佇列已滿
-- **WHEN** 佇列已有 10 則，又收到新訊息
-- **THEN** 系統拒絕新訊息並告知使用者
+- **WHEN** 官方帳號的佇列已有 10 則，又收到新訊息
+- **THEN** 系統拒絕新訊息並告知使用者，其他官方帳號仍可接受訊息
 
 ### Requirement: 停止、逾時與中斷
-系統 SHALL 支援以 `/stop` 停止目前工作，並為每次執行設定時限（預設 30 分鐘）。停止或逾時時 MUST 終止整個 process tree。`/stop` 與 `/status` MUST NOT 進入佇列等待。
+系統 SHALL 支援以 `/stop` 停止所在官方帳號目前的工作，並為每次執行設定時限（預設 30 分鐘）。停止或逾時時 MUST 終止整個 process tree。`/stop` 與 `/status` MUST NOT 進入佇列等待，且 MUST 只針對所在的官方帳號。
 
 #### Scenario: 停止執行
 - **WHEN** 執行期間擁有者傳送 `/stop`
-- **THEN** agent 及其子程序在 10 秒內全部結束，使用者收到已停止的訊息，佇列中的訊息保留
+- **THEN** 該官方帳號的 agent 及其子程序在 10 秒內全部結束，使用者收到已停止的訊息，佇列中的訊息保留
 
 #### Scenario: 查詢狀態
 - **WHEN** 執行期間擁有者傳送 `/status`
-- **THEN** 系統立即回覆執行時間、佇列數量與是否正在等待核准
+- **THEN** 系統立即回覆該官方帳號的執行時間、佇列數量與是否正在等待核准
 
 #### Scenario: 執行期間 broker 中止
-- **WHEN** broker 在執行期間異常中止後重新啟動
-- **THEN** 該工作標記為中斷並告知使用者，不自動重新執行
+- **WHEN** broker 在多個官方帳號都有工作執行時異常中止，之後重新啟動
+- **THEN** 每個工作都標記為中斷，並在各自的官方帳號告知使用者，不自動重新執行
 
 #### Scenario: agent 執行失敗
 - **WHEN** agent 以錯誤結束，例如用量已達上限
