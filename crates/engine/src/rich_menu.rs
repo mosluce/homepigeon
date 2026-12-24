@@ -1,0 +1,65 @@
+//! The menu with the commands in the LINE chat.
+//!
+//! LINE is only asked when the owner opens the page or presses a button there,
+//! so nothing here can get in the way of the messages.
+
+use homepigeon_channel_line::{
+    client::ApiError,
+    rich_menu::{MenuError, MenuState, RichMenu},
+};
+use homepigeon_store::secrets::SecretName;
+
+use crate::{Engine, LINE_ACCOUNT, LineAccount, Refused};
+
+impl Engine {
+    pub async fn rich_menu(&self) -> Result<MenuState, Refused> {
+        self.open_rich_menu().await?.state().await.map_err(refused)
+    }
+
+    /// `replace` is the menu of someone else that the owner agreed to replace.
+    pub async fn install_rich_menu(&self, replace: Option<&str>) -> Result<(), Refused> {
+        // A second click must not create a second menu.
+        let _one_at_a_time = self.rich_menu.lock().await;
+        let menu = self.open_rich_menu().await?;
+        menu.install(replace).await.map_err(refused)
+    }
+
+    pub async fn remove_rich_menu(&self) -> Result<(), Refused> {
+        let _one_at_a_time = self.rich_menu.lock().await;
+        self.open_rich_menu().await?.remove().await.map_err(refused)
+    }
+
+    async fn open_rich_menu(&self) -> Result<RichMenu, Refused> {
+        let account = self.db(|store| store.setting(LINE_ACCOUNT)).await?;
+        if account.as_deref().and_then(LineAccount::parse).is_none() {
+            return Err(Refused::invalid("請先連結 LINE 官方帳號。"));
+        }
+        let token = self
+            .with_secrets(|secrets| secrets.get(SecretName::LineAccessToken))
+            .await?
+            .ok_or_else(|| Refused::invalid("找不到 LINE 憑證，請重新設定。"))?;
+        let client = self
+            .line_client(token)
+            .map_err(|error| refused(error.into()))?;
+        Ok(RichMenu::new(client, self.store.clone()).await?)
+    }
+}
+
+fn refused(error: MenuError) -> Refused {
+    let error = match error {
+        MenuError::NeedsConsent => {
+            return Refused::invalid("官方帳號正在使用另一個選單，沒有變更。請先勾選確認。");
+        }
+        MenuError::Store(error) => return Refused::Store(error),
+        MenuError::Line(error) => error,
+    };
+    tracing::warn!(%error, "the rich menu request failed");
+    Refused::invalid(match error {
+        ApiError::InvalidToken => "LINE 不接受 channel access token，請重新設定。",
+        ApiError::Unreachable | ApiError::NoAnswer => "連不上 LINE，請檢查網路後再試一次。",
+        ApiError::Refused { status: 429, .. } => {
+            "LINE 限制了每小時變更選單的次數，請一小時後再試。"
+        }
+        _ => "LINE 回報錯誤，請稍後再試一次。",
+    })
+}

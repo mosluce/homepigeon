@@ -4,6 +4,7 @@ pub mod client;
 mod format;
 pub mod link;
 mod message;
+pub mod rich_menu;
 mod webhook;
 
 use std::sync::{Arc, Mutex, PoisonError};

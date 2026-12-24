@@ -1,6 +1,9 @@
 //! Uses the console the way a browser does, with everything outside this
 //! process replaced.
 
+#[path = "../../channel-line/tests/fake_menus/mod.rs"]
+mod fake_menus;
+
 use std::{
     collections::HashMap,
     io::{self, Write},
@@ -118,6 +121,7 @@ struct Line {
     webhook: String,
     bot: &'static str,
     replies: Vec<String>,
+    menus: fake_menus::FakeMenus,
 }
 
 type Shared = Arc<Mutex<Line>>;
@@ -145,6 +149,7 @@ async fn start_line(line: Shared) -> String {
             .push(body["messages"].to_string());
         Json(json!({}))
     }
+    let menus = line.lock().unwrap().menus.router();
     let app = Router::new()
         .route("/v2/bot/info", get(info))
         .route(
@@ -160,7 +165,8 @@ async fn start_line(line: Shared) -> String {
             "/v2/bot/chat/loading/start",
             post(async || (StatusCode::ACCEPTED, Json(json!({})))),
         )
-        .with_state(line);
+        .with_state(line)
+        .merge(menus);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await });
@@ -220,6 +226,7 @@ impl Fixture {
             webhook: String::new(),
             bot: "bot-1",
             replies: Vec::new(),
+            menus: Default::default(),
         }));
         let fakes = Fakes {
             line_api: start_line(line.clone()).await,
@@ -437,7 +444,7 @@ fn request(id: &str) -> ApprovalRequest {
     }
 }
 
-const PAGES: [&str; 10] = [
+const PAGES: [&str; 11] = [
     "",
     "setup",
     "status",
@@ -445,11 +452,12 @@ const PAGES: [&str; 10] = [
     "run?id=1",
     "settings",
     "folders",
+    "rich-menu",
     "style.css",
     "live.js",
     "nothing",
 ];
-const ACTIONS: [&str; 18] = [
+const ACTIONS: [&str; 19] = [
     "choose-agent",
     "sign-in",
     "environment",
@@ -464,6 +472,7 @@ const ACTIONS: [&str; 18] = [
     "pairing",
     "unpair",
     "push",
+    "rich-menu",
     "autostart",
     "decide",
     "stop",
@@ -1081,4 +1090,75 @@ async fn the_desktop_app_learns_what_to_show() {
     let request = f.post("state", &[]).header("cookie", &f.cookie);
     let response = request.header("origin", &f.origin).send().await.unwrap();
     assert_eq!(response.status(), 401);
+}
+
+#[tokio::test]
+async fn the_buttons_in_the_chat_work_like_the_commands() {
+    let f = Fixture::ready(None).await;
+    f.reply_with("配對完成").await;
+    let menus = f.line.lock().unwrap().menus.clone();
+    // Nothing happens at LINE before the owner asks for it.
+    let page = f.page("rich-menu").await;
+    assert!(page.contains("查不到使用中的選單") && page.contains("Official Account Manager"));
+    // The script would load it, and so ask LINE, again and again.
+    assert!(!page.contains("data-live") && !page.contains("移除 homepigeon 的選單</button>"));
+    assert!(menus.lock().changes.is_empty());
+
+    let page = f.act("rich-menu", &[("action", "install")]).await;
+    assert!(page.contains("選單已啟用") && page.contains("正在使用 homepigeon 的選單。"));
+    let taps: Vec<String> = {
+        let line = menus.lock();
+        let areas = line.menus[0].definition["areas"].as_array().unwrap();
+        let text = |area: &Value| area["action"]["text"].as_str().unwrap().to_string();
+        areas.iter().map(text).collect()
+    };
+    // LINE sends the text of the button as a message. A stranger gets nothing.
+    for tap in &taps {
+        assert_eq!(f.say("stranger", tap).await, 200);
+    }
+    let mut expected = 1;
+    for (tap, answer) in taps
+        .iter()
+        .zip(["已開始新的對話", "沒有執行中的工作。", "排隊中："])
+    {
+        assert_eq!(f.say("me", tap).await, 200);
+        f.reply_with(answer).await;
+        expected += 1;
+        assert_eq!(f.line.lock().unwrap().replies.len(), expected, "{tap}");
+    }
+
+    let page = f.act("rich-menu", &[("action", "remove")]).await;
+    assert!(page.contains("已移除選單") && page.contains("查不到使用中的選單"));
+    assert!(menus.ids().is_empty());
+}
+
+#[tokio::test]
+async fn trouble_with_the_menu_does_not_stop_the_messages() {
+    let f = Fixture::new(None, keychain()).await;
+    assert!(f.page("rich-menu").await.contains("請先連結 LINE"));
+    let f = Fixture::ready(None).await;
+    let menus = f.line.lock().unwrap().menus.clone();
+
+    menus.lock().refuse = Some(("POST /v2/bot/richmenu", 429));
+    let page = f.act("rich-menu", &[("action", "install")]).await;
+    assert!(page.contains("每小時") && page.contains("啟用選單"));
+    menus.lock().refuse = Some(("GET", 500));
+    let page = f.page("rich-menu").await;
+    assert!(page.contains("LINE 回報錯誤") && page.contains("不影響收發訊息"));
+    assert_eq!(f.say("me", "still there?").await, 200);
+    f.reply_with("still there?").await;
+    menus.lock().refuse = None;
+
+    // Someone else's menu stays until the owner agrees.
+    menus.add_foreign("shop", "<i>Shop</i>");
+    let page = f.page("rich-menu").await;
+    assert!(page.contains("&#60;i&#62;Shop") && page.contains("name=\"replace\" value=\"shop\""));
+    let install = [("action", "install"), ("replace", "shop")];
+    let page = f.act("rich-menu", &install).await;
+    assert!(page.contains("請先勾選確認"));
+    assert_eq!(menus.lock().default.as_deref(), Some("shop"));
+    let agreed = [install[0], install[1], ("confirmed", "yes")];
+    let page = f.act("rich-menu", &agreed).await;
+    assert!(page.contains("正在使用 homepigeon 的選單。"));
+    assert!(menus.ids().contains(&"shop".to_string()));
 }

@@ -6,6 +6,7 @@ mod environment;
 mod folders;
 mod overview;
 mod public;
+mod rich_menu;
 mod service;
 mod settings;
 
@@ -100,6 +101,8 @@ pub struct Engine {
     broker: Mutex<Option<Arc<Broker>>>,
     public: Mutex<PublicState>,
     download: Mutex<Download>,
+    /// Held while the rich menu is changed.
+    rich_menu: tokio::sync::Mutex<()>,
     /// Signal that the settings of a part changed.
     line_settings: watch::Sender<()>,
     public_settings: watch::Sender<()>,
@@ -148,6 +151,7 @@ impl Engine {
             broker: Mutex::default(),
             public: Mutex::new(PublicState::NotConfigured),
             download: Mutex::new(Download::Idle),
+            rich_menu: tokio::sync::Mutex::default(),
             line_settings: watch::Sender::new(()),
             public_settings: watch::Sender::new(()),
         })

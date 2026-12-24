@@ -34,7 +34,7 @@ details { margin: .75rem 0; }
 .warning { border-left: 4px solid var(--busy); padding: .1rem 1rem; background: var(--soft); }
 .parts { list-style: none; padding: 0; margin: 0; }
 .parts li { padding: .5rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
-ul.parts + form { margin-top: 1rem; }
+ul.parts + form, .warning + form { margin-top: 1rem; }
 .parts li:first-child { border-top: 0; }
 .level { display: inline-block; min-width: 3.6rem; font-size: .85rem; font-weight: 600; color: var(--muted); }
 .ok > .level { color: var(--accent); } .bad > .level { color: var(--bad); } .busy > .level, .todo > .level, .note > .level { color: var(--busy); }

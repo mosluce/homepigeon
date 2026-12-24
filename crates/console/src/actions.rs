@@ -23,7 +23,7 @@ use crate::{
 type Console = State<Arc<Shared>>;
 type Session = Extension<SessionId>;
 
-fn finish(
+pub fn finish(
     shared: &Shared,
     session: &SessionId,
     result: Result<impl Into<String>, Refused>,

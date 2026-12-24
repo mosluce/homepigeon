@@ -10,6 +10,9 @@
 <section><h2>LINE 官方帳號</h2>{% include "forms/line.html" %}</section>
 <section><h2>公開網址</h2>{% include "forms/public.html" %}</section>
 <section><h2>配對</h2>{% include "forms/pairing.html" %}</section>
+<section><h2>聊天室選單</h2>
+<p>在 LINE 聊天室下方顯示新對話、停止與狀態按鈕，不必打指令。</p>
+<p><a href="rich-menu">設定聊天室選單</a></p></section>
 <section><h2>自動啟動</h2>
 <p>開啟後，每次<strong>登入這台電腦</strong>時會在背景啟動 homepigeon。開機後還沒登入時不會執行。</p>
 {% if !autostart_problem.is_empty() %}<p class="flash bad" role="status">{{ autostart_problem }}</p>{% endif %}

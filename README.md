@@ -33,7 +33,7 @@ cargo deny check
 | `core` | 領域型別，`Channel` / `Agent` / `Tunnel` traits，測試用 fake |
 | `store` | SQLite、升級與備份、保留期限、祕密儲存 |
 | `broker` | 排隊與執行 agent，把結果送達擁有者，處理 `/new`、`/stop`、`/status`、時限與中斷 |
-| `channel-line` | LINE webhook、Messaging API、Markdown 轉純文字與切分 |
+| `channel-line` | LINE webhook、Messaging API、rich menu、Markdown 轉純文字與切分 |
 | `agent-claude` | 尋找並執行 Claude Code、解析輸出、終止 process tree |
 | `agent-codex` | 尋找並執行 Codex，以 `codex app-server` 溝通並轉交權限請求 |
 | `process` | 尋找、啟動與終止其他程式 |

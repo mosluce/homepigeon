@@ -108,7 +108,7 @@ Linux 主機若要在登出後繼續執行，請另外執行 `loginctl enable-li
 
 ## 移除
 
-1. 在主控台關閉自動啟動，並解除配對
+1. 在主控台關閉自動啟動，並解除配對；啟用過聊天室選單時，也先移除選單
 2. 從選單結束 homepigeon（Linux 執行 `homepigeon stop`）
 3. macOS 把 homepigeon 從「應用程式」丟到垃圾桶；Windows 在「設定 → 應用程式」移除；Linux 刪除執行檔
 4. 刪除資料目錄：

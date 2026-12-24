@@ -8,6 +8,8 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 const BASE_URL: &str = "https://api.line.me";
+/// For images.
+const DATA_URL: &str = "https://api-data.line.me";
 /// LINE may still accept a request after we stop waiting, so be patient.
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// The longest LINE allows.
@@ -60,18 +62,27 @@ pub struct WebhookTest {
 pub struct Client {
     http: reqwest::Client,
     base_url: String,
+    data_url: String,
     access_token: Sensitive<String>,
 }
 
 impl Client {
     pub fn new(access_token: Sensitive<String>) -> Result<Self, ApiError> {
-        Self::with_base_url(access_token, BASE_URL)
+        Self::with_urls(access_token, BASE_URL, DATA_URL)
     }
 
     /// For tests against a local server.
     pub fn with_base_url(
         access_token: Sensitive<String>,
         base_url: &str,
+    ) -> Result<Self, ApiError> {
+        Self::with_urls(access_token, base_url, base_url)
+    }
+
+    fn with_urls(
+        access_token: Sensitive<String>,
+        base_url: &str,
+        data_url: &str,
     ) -> Result<Self, ApiError> {
         let http = reqwest::Client::builder()
             .timeout(TIMEOUT)
@@ -83,6 +94,7 @@ impl Client {
         Ok(Self {
             http,
             base_url: base_url.to_string(),
+            data_url: data_url.to_string(),
             access_token,
         })
     }
@@ -156,14 +168,22 @@ impl Client {
         self.send(request).await.map(drop).map_err(send_error)
     }
 
-    fn request(&self, method: Method, path: &str) -> RequestBuilder {
+    pub(crate) fn request(&self, method: Method, path: &str) -> RequestBuilder {
+        self.request_to(&self.base_url, method, path)
+    }
+
+    pub(crate) fn data_request(&self, method: Method, path: &str) -> RequestBuilder {
+        self.request_to(&self.data_url, method, path)
+    }
+
+    fn request_to(&self, host: &str, method: Method, path: &str) -> RequestBuilder {
         self.http
-            .request(method, format!("{}{path}", self.base_url))
+            .request(method, format!("{host}{path}"))
             .bearer_auth(self.access_token.expose())
     }
 
     /// Repeats only if no connection was made, which means LINE saw nothing.
-    async fn send(&self, request: RequestBuilder) -> Result<Response, ApiError> {
+    pub(crate) async fn send(&self, request: RequestBuilder) -> Result<Response, ApiError> {
         let mut attempt = 1;
         let response = loop {
             let request = request.try_clone().expect("bodies are in memory");
@@ -199,7 +219,7 @@ impl Client {
     }
 }
 
-async fn parse<T: DeserializeOwned>(response: Response) -> Result<T, ApiError> {
+pub(crate) async fn parse<T: DeserializeOwned>(response: Response) -> Result<T, ApiError> {
     response.json().await.map_err(|_| ApiError::BadAnswer)
 }
 

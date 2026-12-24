@@ -597,7 +597,7 @@ struct WorkingDirPage {
     broad: bool,
 }
 
-fn show(page: &impl Template) -> Response {
+pub fn show(page: &impl Template) -> Response {
     match page.render() {
         Ok(html) => Html(html).into_response(),
         Err(error) => {
@@ -624,7 +624,7 @@ impl IntoResponse for Failed {
 }
 
 /// The message is for the owner, so the script must not use it up.
-fn take_flash(shared: &Shared, session: &SessionId, headers: &HeaderMap) -> Flash {
+pub fn take_flash(shared: &Shared, session: &SessionId, headers: &HeaderMap) -> Flash {
     if is_live(headers) {
         Flash::default()
     } else {

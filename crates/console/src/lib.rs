@@ -7,6 +7,7 @@
 mod actions;
 mod auth;
 mod pages;
+mod rich_menu;
 
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
@@ -88,6 +89,7 @@ fn router(shared: Arc<Shared>, shutdown: CancellationToken) -> Router {
         .route("/run", get(pages::run))
         .route("/settings", get(pages::settings))
         .route("/folders", get(pages::folders))
+        .route("/rich-menu", get(rich_menu::page).post(rich_menu::change))
         .route("/style.css", get(async move || (css, STYLE)))
         .route("/live.js", get(async move || (js, SCRIPT)))
         .route("/login", get(auth::login))
