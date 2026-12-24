@@ -50,6 +50,11 @@ mod unix {
             let _ = self.0.wait().await;
         }
 
+        /// Waits, and returns whether the program was content.
+        pub async fn success(&mut self) -> bool {
+            self.0.wait().await.is_ok_and(|status| status.success())
+        }
+
         pub async fn stop(&mut self) {
             // `None` once it was waited for; its id may belong to another by now.
             let Some(id) = self.0.id() else { return };
@@ -176,6 +181,12 @@ mod windows {
         /// for everything the program left behind.
         pub async fn wait(&mut self) {
             let _ = self.0.inner_mut().wait().await;
+        }
+
+        /// Waits like that, and returns whether the program was content.
+        pub async fn success(&mut self) -> bool {
+            let status = self.0.inner_mut().wait().await;
+            status.is_ok_and(|status| status.success())
         }
 
         pub async fn stop(&mut self) {

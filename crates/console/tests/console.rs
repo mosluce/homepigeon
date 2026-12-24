@@ -261,11 +261,24 @@ impl Fixture {
         fixture
     }
 
-    /// Past the check of the computer.
+    /// Past the choice of the agent and the check of the computer.
     async fn begin(&self) -> String {
-        self.wait_for("setup", "value=\"continue\">").await;
+        self.act("choose-agent", &[("kind", "claude")]).await;
+        self.finish_check().await;
         self.act("environment", &[("action", "continue")]).await;
         self.wait_for("setup", "選擇工作目錄").await
+    }
+
+    /// Skips what can wait, such as the port that another test uses.
+    async fn finish_check(&self) -> String {
+        loop {
+            let page = self.wait_for("setup", "<div class=\"row\">\n").await;
+            if page.contains("value=\"continue\"") {
+                return page;
+            }
+            assert!(page.contains("value=\"skip\""), "{page}");
+            self.act("environment", &[("action", "skip")]).await;
+        }
     }
 
     async fn state(&self) -> Value {
@@ -436,7 +449,9 @@ const PAGES: [&str; 10] = [
     "live.js",
     "nothing",
 ];
-const ACTIONS: [&str; 16] = [
+const ACTIONS: [&str; 18] = [
+    "choose-agent",
+    "sign-in",
     "environment",
     "agent",
     "working-dir",
@@ -552,7 +567,6 @@ async fn other_websites_can_neither_read_nor_change_anything() {
 async fn the_setup_leads_from_nothing_to_an_answer() {
     let f = Fixture::new(None, keychain()).await;
     f.line.lock().unwrap().webhook = OTHER_WEBHOOK.into();
-    // The agent is found without any help.
     f.begin().await;
 
     // Mistakes are explained and keep what was typed.
@@ -841,7 +855,7 @@ async fn the_owner_stops_a_run_and_erases_the_history() {
     let page = f.act("erase-history", &[]).await;
     assert!(page.contains("請先勾選確認") && page.contains("PRIVATE-old"));
     let page = f.act("erase-history", &[("confirmed", "yes")]).await;
-    assert!(page.contains("沒有紀錄") && page.contains("Claude Code 自己保存的對話不受影響"));
+    assert!(page.contains("沒有紀錄") && page.contains("自己保存的對話不受影響"));
 }
 
 #[tokio::test]
@@ -890,17 +904,33 @@ async fn without_a_keychain_nothing_is_saved_before_the_owner_agrees() {
     }
 }
 
-/// Signs in when told to.
-#[derive(Default)]
-struct SignedOut(Mutex<bool>);
+/// Can be installed and signed in while it is in use.
+struct Growing {
+    probe: Mutex<Result<(), AgentError>>,
+    probes: Mutex<u32>,
+    /// How the next sign-in ends. Without one, it waits.
+    sign_in: watch::Sender<Option<bool>>,
+}
+
+impl Growing {
+    fn new(problem: AgentError) -> Arc<Self> {
+        Arc::new(Self {
+            probe: Mutex::new(Err(problem)),
+            probes: Mutex::default(),
+            sign_in: watch::Sender::new(None),
+        })
+    }
+
+    fn now(&self, probe: Result<(), AgentError>) {
+        *self.probe.lock().unwrap() = probe;
+    }
+}
 
 #[async_trait]
-impl Agent for SignedOut {
+impl Agent for Growing {
     async fn probe(&self) -> Result<AgentInfo, AgentError> {
-        if !*self.0.lock().unwrap() {
-            return Err(AgentError::NotSignedIn);
-        }
-        Ok(AgentInfo {
+        *self.probes.lock().unwrap() += 1;
+        self.probe.lock().unwrap().clone().map(|()| AgentInfo {
             program: "/fake/agent".into(),
             version: "9.9.9".into(),
         })
@@ -914,26 +944,125 @@ impl Agent for SignedOut {
     ) -> Result<RunOutcome, AgentError> {
         Err(AgentError::NotSignedIn)
     }
+
+    async fn sign_in(&self, cancel: CancellationToken) -> Result<(), AgentError> {
+        let mut end = self.sign_in.subscribe();
+        let end = tokio::select! {
+            end = end.wait_for(Option::is_some) => end.unwrap().unwrap(),
+            () = cancel.cancelled() => return Err(AgentError::Cancelled),
+        };
+        self.sign_in.send_replace(None);
+        if !end {
+            return Err(AgentError::NotSignedIn);
+        }
+        self.now(Ok(()));
+        Ok(())
+    }
 }
 
 #[tokio::test]
-async fn the_setup_waits_for_what_the_computer_needs() {
-    let agent = Arc::new(SignedOut::default());
-    let secrets = Err(SecretError::Unavailable("none"));
-    let f = Fixture::with(agent.clone(), secrets, Arc::new(DeadTunnel)).await;
-    let page = f.wait_for("setup", "尚未登入").await;
-    assert!(page.contains("value=\"continue\" disabled>"));
+async fn nothing_is_checked_before_an_agent_is_chosen() {
+    let agent = Growing::new(AgentError::NotFound);
+    let f = Fixture::with(agent.clone(), keychain(), Arc::new(DeadTunnel)).await;
+    for _ in 0..3 {
+        let page = f.page("setup").await;
+        assert!(page.contains("value=\"claude\"") && page.contains("value=\"codex\""));
+        assert!(!page.contains("金鑰儲存區") && !page.contains("檢查這台電腦"));
+    }
+    f.page("settings").await;
+    assert_eq!(*agent.probes.lock().unwrap(), 0);
+    let page = f.act("sign-in", &[("action", "start")]).await;
+    assert!(page.contains("請先選擇 agent"));
+
+    // The choice can be taken back.
+    f.act("choose-agent", &[("kind", "codex")]).await;
+    let page = f.wait_for("setup", "還沒有安裝").await;
+    assert!(page.contains("chatgpt.com/codex/install") && !page.contains("claude.ai"));
+    let page = f.act("choose-agent", &[("kind", "")]).await;
+    assert!(page.contains("value=\"claude\""));
+    f.act("choose-agent", &[("kind", "claude")]).await;
+    let page = f.wait_for("setup", "還沒有安裝").await;
+    assert!(page.contains("claude.ai/install") && !page.contains("chatgpt.com/codex"));
+}
+
+#[tokio::test]
+async fn the_setup_leads_through_the_installation_and_the_sign_in() {
+    let agent = Growing::new(AgentError::NotFound);
+    let f = Fixture::with(agent.clone(), keychain(), Arc::new(DeadTunnel)).await;
+    f.act("choose-agent", &[("kind", "claude")]).await;
+    // What comes later is not shown yet.
+    let page = f.wait_for("setup", "還沒有安裝").await;
+    assert!(!page.contains("登入 Claude Code") && !page.contains("金鑰儲存區"));
+    assert!(!page.contains("value=\"continue\"") && !page.contains("value=\"skip\""));
     let page = f.act("environment", &[("action", "continue")]).await;
-    assert!(page.contains("請先處理") && page.contains("檢查這台電腦"));
+    assert!(page.contains("檢查還沒完成") && page.contains("檢查這台電腦"));
+    f.act("environment", &[("action", "skip")]).await;
     assert_eq!(f.state().await["level"], "setup");
 
-    *agent.0.lock().unwrap() = true;
-    f.act("environment", &[("action", "check")]).await;
-    // Without a keychain there is only a note.
-    let page = f.wait_for("setup", "value=\"continue\">").await;
-    assert!(page.contains("class=\"note\"") && page.contains("Claude Code 9.9.9"));
+    // Noticed by just looking at the page.
+    agent.now(Err(AgentError::NotSignedIn));
+    let page = f.wait_for("setup", "尚未登入").await;
+    assert!(page.contains("value=\"start\"") && page.contains("claude auth login"));
+    assert!(!page.contains("金鑰儲存區"));
+
+    let page = f.act("sign-in", &[("action", "start")]).await;
+    assert!(page.contains("請在瀏覽器完成登入") && page.contains("value=\"cancel\""));
+    // A second click does not start a second one.
+    f.act("sign-in", &[("action", "start")]).await;
+    let page = f.act("sign-in", &[("action", "cancel")]).await;
+    assert!(!page.contains("登入沒有完成"));
+    f.wait_for("setup", "value=\"start\"").await;
+
+    f.act("sign-in", &[("action", "start")]).await;
+    agent.sign_in.send_replace(Some(false));
+    f.wait_for("setup", "登入沒有完成").await;
+    f.act("sign-in", &[("action", "start")]).await;
+    agent.sign_in.send_replace(Some(true));
+    f.wait_for("setup", "已登入").await;
+    let page = f.finish_check().await;
+    assert!(page.contains("9.9.9") && page.contains("已登入"));
     let page = f.act("environment", &[("action", "continue")]).await;
     assert!(page.contains("選擇工作目錄"));
+}
+
+#[tokio::test]
+async fn a_problem_that_can_wait_stops_the_check_until_it_is_skipped() {
+    let secrets = Err(SecretError::Unavailable("none"));
+    let f = Fixture::with(
+        Arc::new(FakeAgent::default()),
+        secrets,
+        Arc::new(DeadTunnel),
+    )
+    .await;
+    f.act("choose-agent", &[("kind", "claude")]).await;
+    let page = f.wait_for("setup", "value=\"skip\"").await;
+    assert!(page.contains("金鑰儲存區") && !page.contains("連線到 LINE"));
+    assert!(!page.contains("value=\"continue\""));
+    // It is still there.
+    f.act("environment", &[("action", "check")]).await;
+    f.wait_for("setup", "value=\"skip\"").await;
+    let page = f.finish_check().await;
+    assert!(page.contains("已略過：") && page.contains("連線到 LINE"));
+}
+
+#[tokio::test]
+async fn another_agent_starts_a_new_conversation() {
+    const NOTE: &str = "工作目錄或 agent 已變更";
+    let f = Fixture::ready(None).await;
+    f.say("me", "one").await;
+    f.reply_with("one").await;
+    let page = f.act("choose-agent", &[("kind", "codex")]).await;
+    assert!(!page.contains("配對你的 LINE 帳號"));
+    // It works already, so there is nothing to set up.
+    f.wait_for("setup", "設定完成").await;
+    assert!(f.page("settings").await.contains("<strong>Codex</strong>"));
+    for (text, new) in [("two", true), ("three", false)] {
+        f.say("me", text).await;
+        f.reply_with(text).await;
+        let replies = f.line.lock().unwrap().replies.clone();
+        let reply = replies.iter().find(|reply| reply.contains(text)).unwrap();
+        assert_eq!(reply.contains(NOTE), new, "{reply}");
+    }
 }
 
 #[tokio::test]

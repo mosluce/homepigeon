@@ -1,15 +1,16 @@
-<p>先確認 homepigeon 需要的東西都準備好了。這裡只做檢查，不會變更你的電腦。</p>
+<p>逐項確認需要的東西都準備好了。檢查不會變更你的電腦。</p>
 <div id="environment-live" data-live>
-<ul class="parts">{% for part in f.environment() %}{% call macros::part(part) %}{% endcall %}{% endfor %}</ul>
-<form method="post" action="environment"><div class="row">
-<button name="action" value="continue"{% if !f.may_continue() %} disabled{% endif %}>繼續</button>
-<button class="plain" name="action" value="check">重新檢查</button>
-</div></form>
-{% if !f.may_continue() %}<p class="muted">處理完標示為「異常」的項目，再按「重新檢查」就能繼續。</p>{% endif %}
+<ul class="parts"{% if f.is_checking() %} data-busy{% endif %}>{% for part in f.environment() %}{% call macros::part(part) %}{% endcall %}{% endfor %}</ul>
+{% include "forms/agent_help.html" %}
+{% if f.may_continue() || f.may_check_again() %}<form method="post" action="environment"><div class="row">
+{% if f.may_continue() %}<button name="action" value="continue">繼續</button>{% endif %}
+{% if f.may_check_again() %}<button class="plain" name="action" value="check">重新檢查</button>{% endif %}
+{% if f.may_skip() %}<button class="plain" name="action" value="skip">先略過</button>{% endif %}
+</div></form>{% endif %}
 </div>
-<p class="muted">homepigeon 使用你自己安裝並登入的 Claude Code。<a href="https://code.claude.com/docs/en/setup" target="_blank" rel="noreferrer">官方安裝說明</a></p>
-<details{% if f.flash.error %} open{% endif %}><summary>Claude Code 裝在其他位置</summary>
+<details{% if f.flash.error && !f.flash.input.is_empty() %} open{% endif %}><summary>手動指定 {{ f.agent_name() }} 的位置</summary>
 <form method="post" action="agent">
-<label>claude 執行檔的絕對路徑<input type="text" name="program" required value="{% if f.flash.input.is_empty() %}{{ f.o.agent_program.as_deref().unwrap_or_default() }}{% else %}{{ f.flash.input }}{% endif %}"></label>
+<label>{{ f.agent_command() }} 執行檔的絕對路徑<input type="text" name="program" required value="{% if f.flash.input.is_empty() %}{{ f.o.agent_program.as_deref().unwrap_or_default() }}{% else %}{{ f.flash.input }}{% endif %}"></label>
 <button>檢查並使用</button>
 </form></details>
+<form method="post" action="choose-agent"><button class="plain" name="kind" value="">換一個 agent</button></form>

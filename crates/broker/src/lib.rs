@@ -383,10 +383,14 @@ impl Broker {
             return (RunEnd::Failed, text::WORKING_DIR_GONE.into());
         }
         let had_session = run.session.is_some();
-        let resume = run
-            .session
-            .filter(|session| session.working_dir == working_dir)
-            .map(|session| session.id);
+        let resume = match run.session {
+            Some(session)
+                if session.working_dir == working_dir && self.agent.knows(&session.id).await =>
+            {
+                Some(session.id)
+            }
+            _ => None,
+        };
         let moved = had_session && resume.is_none();
 
         let cancel = CancellationToken::new();
@@ -443,7 +447,7 @@ impl Broker {
                     reply
                 };
                 let mut reply = if moved {
-                    format!("{}\n\n{reply}", text::WORKING_DIR_CHANGED)
+                    format!("{}\n\n{reply}", text::SETTING_CHANGED)
                 } else {
                     reply
                 };

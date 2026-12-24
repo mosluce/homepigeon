@@ -12,7 +12,7 @@ mod settings;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use homepigeon_autostart::Autostart;
@@ -29,10 +29,10 @@ use homepigeon_store::{
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::CurrentAgent;
+use crate::agent::{CurrentAgent, SignIn};
 pub use crate::{
-    agent::AgentState,
-    environment::{Environment, Finding},
+    agent::{AgentKind, AgentState},
+    environment::{Environment, Finding, Item},
     folders::{Folder, Folders},
     overview::{Overview, Step},
     public::{Download, PublicKind, PublicSettings, PublicState},
@@ -40,7 +40,6 @@ pub use crate::{
     settings::{DirReport, LineAccount},
 };
 
-const AGENT_PROGRAM: &str = "agent_program";
 const LINE_ACCOUNT: &str = "line_account";
 #[cfg(target_os = "linux")]
 const SECRETS_IN_FILE: &str = "secrets_in_file";
@@ -88,8 +87,9 @@ pub struct Engine {
     dir: PathBuf,
     gatekeeper: Gatekeeper,
     agent: Arc<CurrentAgent>,
-    /// This program, or a stand-in.
-    approver: PathBuf,
+    /// Held during a check, with the time when the last one ended.
+    agent_check: tokio::sync::Mutex<Option<Instant>>,
+    sign_in: Mutex<SignIn>,
     environment: Mutex<Environment>,
     fakes: Option<Fakes>,
     secrets: tokio::sync::Mutex<Option<Arc<dyn SecretStore>>>,
@@ -134,9 +134,10 @@ impl Engine {
         Ok(Self {
             autostart,
             gatekeeper: Gatekeeper::new(store.clone(), PAIRED_NOTICE)?,
-            agent: Arc::new(CurrentAgent::new(store.clone(), approver.clone(), agent)),
             environment: Mutex::new(Environment::of(&approver)),
-            approver,
+            agent: Arc::new(CurrentAgent::new(store.clone(), approver, agent)),
+            agent_check: tokio::sync::Mutex::default(),
+            sign_in: Mutex::default(),
             store,
             dir,
             fakes,

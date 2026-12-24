@@ -1444,6 +1444,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "homepigeon-agent-codex"
+version = "0.2.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "homepigeon-core",
+ "homepigeon-process",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
 name = "homepigeon-autostart"
 version = "0.2.0"
 dependencies = [
@@ -1536,6 +1551,7 @@ dependencies = [
  "async-trait",
  "base64",
  "homepigeon-agent-claude",
+ "homepigeon-agent-codex",
  "homepigeon-autostart",
  "homepigeon-broker",
  "homepigeon-channel-line",
@@ -1559,6 +1575,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

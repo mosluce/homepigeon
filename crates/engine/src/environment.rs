@@ -1,11 +1,10 @@
 //! What the computer needs before the setup makes sense.
 
-use std::{path::Path, sync::Arc};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use homepigeon_channel_line::client::ApiError;
 use homepigeon_core::sensitive::Sensitive;
 use homepigeon_store::secrets::SecretName;
-use homepigeon_tunnel::{Cloudflared, Release};
 use tokio::net::TcpListener;
 
 use crate::{AgentState, Engine, LineState, Refused, YES, lock};
@@ -13,26 +12,47 @@ use crate::{AgentState, Engine, LineState, Refused, YES, lock};
 /// The owner has seen the results.
 pub(crate) const CONFIRMED: &str = "environment_confirmed";
 
+/// Between the results, so that the owner can follow.
+const PACE: Duration = Duration::from_millis(600);
+
 /// The text is for the owner.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Finding {
+    /// Its turn has not come yet.
     #[default]
+    Waiting,
     Checking,
     Fine,
     Problem(String),
+    /// The owner wants to solve the problem later.
+    Skipped(String),
+}
+
+impl Finding {
+    fn is_done(&self) -> bool {
+        matches!(self, Self::Fine | Self::Skipped(_))
+    }
+}
+
+/// What is checked after the agent, in this order. None of it is needed to go
+/// on, because a later step deals with it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Item {
+    Secrets,
+    Line,
+    Port,
+}
+
+impl Item {
+    pub const ALL: [Self; 3] = [Self::Secrets, Self::Line, Self::Port];
 }
 
 /// Everything except for the agent, which has its own state.
 #[derive(Debug, Clone, Default)]
 pub struct Environment {
-    begun: bool,
     /// Whether the program is where it can stay.
     pub place: Finding,
-    pub secrets: Finding,
-    pub port: Finding,
-    pub line: Finding,
-    /// `None` until it is known.
-    pub cloudflared: Option<bool>,
+    findings: [Finding; Item::ALL.len()],
 }
 
 impl Environment {
@@ -50,74 +70,101 @@ impl Environment {
         }
     }
 
-    /// Whether the setup can go on. The rest can be solved later, or in one of
-    /// the next steps.
-    pub fn allows(&self, agent: &AgentState) -> bool {
-        matches!(agent, AgentState::Ready(_)) && self.place == Finding::Fine
+    pub fn finding(&self, item: Item) -> &Finding {
+        &self.findings[item as usize]
+    }
+
+    fn current(&mut self) -> Option<(Item, &mut Finding)> {
+        Item::ALL
+            .into_iter()
+            .zip(&mut self.findings)
+            .find(|(_, finding)| !finding.is_done())
+    }
+
+    /// Takes the next item if nothing stands in its way.
+    fn take_next(&mut self) -> Option<Item> {
+        let (item, finding) = self.current()?;
+        (*finding == Finding::Waiting).then(|| {
+            *finding = Finding::Checking;
+            item
+        })
+    }
+
+    pub fn is_done(&self, agent: &AgentState) -> bool {
+        matches!(agent, AgentState::Ready(_))
+            && self.place == Finding::Fine
+            && self.findings.iter().all(Finding::is_done)
     }
 }
 
 impl Engine {
-    /// Checks once, when the owner first looks at the results. The agent was
-    /// checked at the start, and doing it again would take back its result.
-    pub fn begin_environment_check(self: &Arc<Self>) {
-        if !std::mem::replace(&mut lock(&self.environment).begun, true) {
-            let engine = self.clone();
-            tokio::spawn(async move { engine.check_environment().await });
-        }
-    }
-
-    pub fn repeat_environment_check(self: &Arc<Self>) {
-        // Right away, so that no page still shows what was before.
-        self.agent.state.send_replace(AgentState::Checking);
-        *lock(&self.environment) = Environment {
-            begun: true,
-            ..Environment::of(&self.approver)
+    /// Goes on with the check while the owner looks at it, one item after the
+    /// other, until there is a problem. Changes nothing on the computer.
+    pub fn go_on_checking(self: &Arc<Self>) {
+        self.watch_agent();
+        let next = {
+            let mut environment = lock(&self.environment);
+            let ready = matches!(*self.agent.state.borrow(), AgentState::Ready(_));
+            if !ready || environment.place != Finding::Fine {
+                return;
+            }
+            environment.take_next()
         };
+        let Some(mut item) = next else { return };
         let engine = self.clone();
         tokio::spawn(async move {
-            let (agent, ()) = tokio::join!(engine.check_agent(), engine.check_environment());
-            if let Err(error) = agent {
-                tracing::error!(%error, "the agent could not be checked");
+            loop {
+                let (finding, ()) = tokio::join!(engine.check(item), engine.pause());
+                let mut environment = lock(&engine.environment);
+                environment.findings[item as usize] = finding;
+                match environment.take_next() {
+                    Some(next) => item = next,
+                    None => return,
+                }
             }
         });
     }
 
-    pub fn environment(&self) -> Environment {
-        lock(&self.environment).clone()
+    async fn pause(&self) {
+        if self.fakes.is_none() {
+            tokio::time::sleep(PACE).await;
+        }
     }
 
-    /// Changes nothing on the computer.
-    async fn check_environment(&self) {
-        let note = |write: &dyn Fn(&mut Environment)| write(&mut lock(&self.environment));
-        tokio::join!(
-            async {
+    /// Checks again what stopped the check.
+    pub fn check_again(self: &Arc<Self>) {
+        if !matches!(*self.agent.state.borrow(), AgentState::Ready(_)) {
+            self.check_agent_soon();
+            return;
+        }
+        if let Some((_, finding @ Finding::Problem(_))) = lock(&self.environment).current() {
+            *finding = Finding::Waiting;
+        }
+        self.go_on_checking();
+    }
+
+    /// Leaves the current problem for later, if it is one that can wait.
+    pub fn skip_check(self: &Arc<Self>) {
+        if let Some((_, finding)) = lock(&self.environment).current()
+            && let Finding::Problem(problem) = finding
+        {
+            *finding = Finding::Skipped(std::mem::take(problem));
+        }
+        self.go_on_checking();
+    }
+
+    async fn check(&self, item: Item) -> Finding {
+        match item {
+            Item::Secrets => {
                 // Reads what is not there yet. The system may ask the owner.
                 let found = self
                     .with_secrets(|secrets| secrets.get(SecretName::LineChannelSecret))
                     .await;
-                let finding = finding(found.map(drop).map_err(|error| error.to_string()));
-                note(&|e| e.secrets = finding.clone());
-            },
-            async {
-                let finding = self.check_port().await;
-                note(&|e| e.port = finding.clone());
-            },
-            async {
-                let finding = self.check_line().await;
-                note(&|e| e.line = finding.clone());
-            },
-            async {
-                let programs = self.dir.join("bin");
-                let find = move || {
-                    Cloudflared::find()
-                        .or_else(|| Release::for_this_computer()?.installed(&programs))
-                        .is_some()
-                };
-                let found = tokio::task::spawn_blocking(find).await.unwrap_or(false);
-                note(&|e| e.cloudflared = Some(found));
-            },
-        );
+                finding(found.map(drop).map_err(|error| error.to_string()))
+            }
+            Item::Line => self.check_line().await,
+            Item::Port => self.check_port().await,
+        }
     }
 
     async fn check_port(&self) -> Finding {
@@ -153,10 +200,11 @@ impl Engine {
         }
     }
 
-    /// Ends the first step of the setup.
+    /// Ends this step of the setup.
     pub async fn confirm_environment(&self) -> Result<(), Refused> {
-        if !self.environment().allows(&self.agent.state.borrow()) {
-            return Err(Refused::invalid("請先處理標示為異常的必要項目。"));
+        let done = lock(&self.environment).is_done(&self.agent.state.borrow());
+        if !done {
+            return Err(Refused::invalid("檢查還沒完成。"));
         }
         self.db(|store| store.set_setting(CONFIRMED, YES)).await?;
         Ok(())
@@ -177,7 +225,24 @@ fn on_disk_image(program: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use homepigeon_core::agent::AgentError;
+
     use super::*;
+
+    #[test]
+    fn a_problem_stops_the_check_until_it_is_skipped() {
+        let mut environment = Environment::of(Path::new("/bin/homepigeon"));
+        assert_eq!(environment.take_next(), Some(Item::Secrets));
+        // Only one at a time.
+        assert_eq!(environment.take_next(), None);
+        environment.findings[0] = Finding::Problem("x".into());
+        assert_eq!(environment.take_next(), None);
+        environment.findings[0] = Finding::Skipped("x".into());
+        assert_eq!(environment.take_next(), Some(Item::Line));
+        environment.findings[1] = Finding::Fine;
+        environment.findings[2] = Finding::Fine;
+        assert!(!environment.is_done(&AgentState::Problem(AgentError::NotSignedIn)));
+    }
 
     #[test]
     fn an_app_that_was_not_moved_is_noticed() {

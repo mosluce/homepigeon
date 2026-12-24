@@ -5,7 +5,7 @@
 > 狀態：開發初期。已在 macOS 上以真實的 LINE 官方帳號完成對話與權限核准，尚未在其他平台實測，也還沒有公開的版本。規格見 [`openspec/changes/`](openspec/changes/)。
 
 - 技術棧：Rust，單一執行檔，支援 Windows、Linux、macOS
-- MVP：LINE 一對一聊天 + Claude Code + cloudflared tunnel
+- MVP：LINE 一對一聊天 + Claude Code 或 Codex + cloudflared tunnel
 - 規格流程：OpenSpec（`openspec list`、`openspec validate --all --strict`）
 
 ## 文件
@@ -35,6 +35,7 @@ cargo deny check
 | `broker` | 排隊與執行 agent，把結果送達擁有者，處理 `/new`、`/stop`、`/status`、時限與中斷 |
 | `channel-line` | LINE webhook、Messaging API、Markdown 轉純文字與切分 |
 | `agent-claude` | 尋找並執行 Claude Code、解析輸出、終止 process tree |
+| `agent-codex` | 尋找並執行 Codex，以 `codex app-server` 溝通並轉交權限請求 |
 | `process` | 尋找、啟動與終止其他程式 |
 | `tunnel` | cloudflared 的下載、執行與監控，以及自備 URL |
 | `engine` | 依設定組裝並執行 channel、broker、agent 與 tunnel，提供 console 使用的操作 |
@@ -54,4 +55,4 @@ cargo deny check
 
 以 MIT 或 Apache-2.0 雙授權釋出，使用者可任選其一。見 [LICENSE-MIT](LICENSE-MIT) 與 [LICENSE-APACHE](LICENSE-APACHE)。
 
-本專案是獨立的開源專案，與 Anthropic 及 LINE 沒有隸屬或背書關係。使用 Claude 訂閱的相關條款見 [docs/compliance.md](docs/compliance.md)。
+本專案是獨立的開源專案，與 Anthropic、OpenAI 及 LINE 沒有隸屬或背書關係。使用 agent 訂閱的相關條款見 [docs/compliance.md](docs/compliance.md)。

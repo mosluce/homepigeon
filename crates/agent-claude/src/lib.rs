@@ -20,9 +20,9 @@ use homepigeon_core::{
     agent::{Agent, AgentError, AgentInfo, RunHost, RunOutcome, RunRequest},
     sensitive::Sensitive,
 };
-use homepigeon_process::ProcessTree;
+use homepigeon_process::{ProcessTree, parse_version, read_tail, succeeds};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
     time::{Instant, sleep_until, timeout},
 };
@@ -42,7 +42,6 @@ const EXIT_GRACE: Duration = Duration::from_secs(10);
 /// After it exited, for output that is still in the pipe.
 const DRAIN: Duration = Duration::from_secs(2);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
-const STDERR_LIMIT: usize = 8 * 1024;
 
 /// Set by a surrounding Claude Code session, and would make ours look nested.
 /// Other `CLAUDE_*` variables can hold the user's own provider settings.
@@ -117,22 +116,15 @@ fn spawn_error(error: &io::Error) -> AgentError {
     }
 }
 
-fn parse_version(text: &str) -> Option<[u32; 3]> {
-    let mut numbers = text.split_whitespace().next()?.splitn(3, '.');
-    let mut next = || {
-        let part = numbers.next()?;
-        let digits = part.find(|c: char| !c.is_ascii_digit());
-        part[..digits.unwrap_or(part.len())].parse().ok()
-    };
-    Some([next()?, next()?, next()?])
-}
-
 #[async_trait]
 impl Agent for ClaudeAgent {
     async fn probe(&self) -> Result<AgentInfo, AgentError> {
         let program = self.program()?;
         let answer = query(&program, &["--version"]).await?;
-        let version = parse_version(&answer)
+        let version = answer
+            .split_whitespace()
+            .next()
+            .and_then(parse_version)
             .ok_or_else(|| failed("the program does not look like Claude Code"))?;
         let show = |[a, b, c]: [u32; 3]| format!("{a}.{b}.{c}");
         if version < MIN_VERSION {
@@ -245,32 +237,17 @@ impl Agent for ClaudeAgent {
         let stderr = stderr.ok().and_then(Result::ok).unwrap_or_default();
         transcript.finish(&stderr, request.resume.is_some())
     }
-}
 
-/// Keeps the last part of a stream, reading all of it so that the writer
-/// never blocks.
-async fn read_tail(mut stream: impl AsyncRead + Unpin) -> String {
-    let mut tail = Vec::new();
-    let mut buffer = [0; 4096];
-    while let Ok(n @ 1..) = stream.read(&mut buffer).await {
-        tail.extend_from_slice(&buffer[..n]);
-        let excess = tail.len().saturating_sub(STDERR_LIMIT);
-        tail.drain(..excess);
-    }
-    String::from_utf8_lossy(&tail).into_owned()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn versions_are_read_from_the_clis_answer() {
-        assert_eq!(parse_version("2.1.357 (Claude Code)\n"), Some([2, 1, 357]));
-        assert_eq!(parse_version("3.0.0-beta.1"), Some([3, 0, 0]));
-        for other in ["", "claude", "2.1", "v2.1.0"] {
-            assert_eq!(parse_version(other), None, "{other}");
+    async fn sign_in(&self, cancel: CancellationToken) -> Result<(), AgentError> {
+        let mut command = command(&self.program()?);
+        command
+            .args(["auth", "login"])
+            .current_dir(std::env::temp_dir());
+        match succeeds(command, &cancel).await {
+            Ok(Some(true)) => Ok(()),
+            Ok(Some(false)) => Err(AgentError::NotSignedIn),
+            Ok(None) => Err(AgentError::Cancelled),
+            Err(error) => Err(spawn_error(&error)),
         }
-        assert!([2, 2, 0] > MIN_VERSION && [2, 1, 99] < MIN_VERSION);
     }
 }

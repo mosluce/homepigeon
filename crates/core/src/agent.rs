@@ -1,4 +1,4 @@
-//! Agent command line programs such as Claude Code.
+//! Agent command line programs such as Claude Code and Codex.
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -108,4 +108,15 @@ pub trait Agent: Send + Sync {
         host: Arc<dyn RunHost>,
         cancel: CancellationToken,
     ) -> Result<RunOutcome, AgentError>;
+
+    /// Lets the program sign in its user, which opens a browser, and returns
+    /// when that is over. What it says must not be read or logged.
+    async fn sign_in(&self, _cancel: CancellationToken) -> Result<(), AgentError> {
+        Err(AgentError::NotSignedIn)
+    }
+
+    /// Whether the conversation can belong to this agent.
+    async fn knows(&self, _session: &SessionId) -> bool {
+        true
+    }
 }

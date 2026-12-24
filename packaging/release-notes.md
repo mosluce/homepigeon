@@ -1,4 +1,4 @@
-在自己的電腦上，用自己已登入的 Claude Code，從 LINE 與它對話。安裝與使用方式見 [docs/install.md](https://github.com/mosluce/homepigeon/blob/main/docs/install.md)。
+在自己的電腦上，用自己已登入的 Claude Code 或 Codex，從 LINE 與它對話。安裝與使用方式見 [docs/install.md](https://github.com/mosluce/homepigeon/blob/main/docs/install.md)。
 
 | 電腦 | 檔案 |
 |---|---|
@@ -13,4 +13,5 @@
 
 - 只支援 LINE 一對一聊天的文字訊息
 - 電腦休眠或關機時收不到訊息
-- Windows 與 Linux 只經過自動測試，還沒有以真實的 Claude Code 與 LINE 完整使用過
+- Codex 還沒有以真正登入的帳號從 LINE 完整使用過
+- Windows 與 Linux 只經過自動測試，還沒有以真實的 agent 與 LINE 完整使用過

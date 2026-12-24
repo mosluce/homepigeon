@@ -1,8 +1,12 @@
-<div id="agent-live" data-live><ul class="parts">{% call macros::part(f.agent()) %}{% endcall %}</ul></div>
-<form method="post" action="agent"><button class="plain">重新檢查</button></form>
-<p class="muted">homepigeon 使用你自己安裝並登入的 Claude Code。<a href="https://code.claude.com/docs/en/setup" target="_blank" rel="noreferrer">官方安裝說明</a></p>
-<details{% if f.flash.error %} open{% endif %}><summary>手動指定路徑</summary>
+<div id="agent-live" data-live><ul class="parts"{% if f.is_checking() %} data-busy{% endif %}>{% for part in f.agent() %}{% call macros::part(part) %}{% endcall %}{% endfor %}</ul>
+{% include "forms/agent_help.html" %}</div>
+{% if f.o.agent_kind.is_some() %}<form method="post" action="agent"><button class="plain">重新檢查</button></form>
+<details{% if f.flash.error && !f.flash.input.is_empty() %} open{% endif %}><summary>手動指定 {{ f.agent_name() }} 的位置</summary>
 <form method="post" action="agent">
-<label>claude 執行檔的絕對路徑<input type="text" name="program" required value="{% if f.flash.input.is_empty() %}{{ f.o.agent_program.as_deref().unwrap_or_default() }}{% else %}{{ f.flash.input }}{% endif %}"></label>
+<label>{{ f.agent_command() }} 執行檔的絕對路徑<input type="text" name="program" required value="{% if f.flash.input.is_empty() %}{{ f.o.agent_program.as_deref().unwrap_or_default() }}{% else %}{{ f.flash.input }}{% endif %}"></label>
 <button>檢查並使用</button>
 </form></details>
+{% endif %}<p>{% if f.o.agent_kind.is_some() %}改用另一個 agent，之後的訊息會開始新的對話：{% else %}選擇 agent：{% endif %}</p>
+{% for (kind, maker) in f.agents() %}{% if f.o.agent_kind != Some(*kind) %}<form class="choice" method="post" action="choose-agent"><button class="plain" name="kind" value="{{ kind.as_str() }}">{{ kind.name() }}</button>
+<span class="muted">{{ maker }}</span></form>
+{% endif %}{% endfor %}

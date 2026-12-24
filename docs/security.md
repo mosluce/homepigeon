@@ -15,8 +15,9 @@
 ## Agent 的權限
 
 - Agent 要執行未預先允許的操作時，會在 LINE 詢問你。每次允許只對那一次有效，10 分鐘沒有決定就視為拒絕。
-- homepigeon 不提供略過權限的選項，也不沿用 Claude Code 設定中的略過模式。
-- **你在 Claude Code 已允許的規則與 hooks 仍然有效**，不會再詢問。工作目錄裡的 Claude Code 設定也會直接生效，包括自動執行的 hooks 與 MCP server。
+- homepigeon 不提供略過權限的選項，也不沿用 agent 設定中的略過模式。
+- 使用 Claude Code 時，**你已允許的規則與 hooks 仍然有效**，不會再詢問。工作目錄裡的 Claude Code 設定也會直接生效，包括自動執行的 hooks 與 MCP server。
+- 使用 Codex 時，它在自己的唯讀沙箱中執行，修改檔案、連線網路或離開沙箱前會詢問。**讀取檔案不會詢問，包含工作目錄以外的檔案**。你曾在 Codex 信任的資料夾，裡面的 Codex 設定會生效。Windows 上的 Codex 沙箱尚未實測。
 - Agent 讀到的網頁、郵件或檔案可能含有誘導它的指示。允許之前，請確認畫面上的實際內容。過長的內容會標示已截短，可在主控台看到全文。
 
 ## 資料會到哪裡
@@ -25,7 +26,7 @@
 |---|---|
 | LINE | 你傳送的訊息、agent 的回覆與權限請求的內容 |
 | Cloudflare | 使用 Cloudflare Tunnel 時，LINE 送來的訊息會經過 Cloudflare |
-| Anthropic | Claude Code 處理的內容，依你與 Anthropic 的條款 |
+| Anthropic 或 OpenAI | 你選擇的 agent（Claude Code 或 Codex）處理的內容，依你與該公司的條款 |
 | homepigeon 的開發者 | **沒有**。沒有中繼伺服器、使用統計或錯誤回報 |
 
 傳送公司或客戶資料之前，請確認這些服務允許處理它們。
@@ -35,7 +36,7 @@
 - LINE 憑證與 tunnel token 存放在系統的金鑰儲存區。Linux 沒有金鑰服務時，只有在你同意後才改存於權限 0600 的檔案，內容沒有加密。
 - 訊息與結果存放在資料目錄的資料庫，**沒有加密**。沒有領取的結果保留 7 天，其他紀錄保留 30 天，也可以在主控台立即刪除。
 - Log 保留 7 天，不記錄訊息內容與憑證。
-- Claude Code 自己保存的對話不受 homepigeon 管理。
+- Agent 自己保存的對話不受 homepigeon 管理。
 
 ## 懷疑有問題時
 

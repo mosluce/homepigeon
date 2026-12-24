@@ -3,7 +3,7 @@
 ## 需要什麼
 
 - Windows 10 以上（x64）、macOS 13 以上（Apple Silicon 或 Intel），或 Linux（x64 或 arm64）
-- 已安裝並登入的 [Claude Code](https://code.claude.com/docs/en/setup)
+- [Claude Code](https://code.claude.com/docs/en/setup) 或 [Codex](https://learn.chatgpt.com/docs/codex/cli)，以及可以登入的帳號。還沒安裝也沒關係，設定時會帶你完成
 - LINE 官方帳號，設定方式見 [line.md](line.md)
 
 不需要安裝 Rust、Node.js 或資料庫。
@@ -54,7 +54,13 @@ homepigeon open    # 在另一個終端機開啟主控台
 
 ## 第一次使用
 
-第一次開啟時，瀏覽器會打開主控台並檢查這台電腦：Claude Code 是否安裝並登入、金鑰儲存區、連接埠，以及到 LINE 的連線。處理完標示為「異常」的項目，按「繼續」完成設定。
+第一次開啟時，瀏覽器會打開主控台：
+
+1. 選擇 agent：Claude Code 或 Codex。
+2. 逐項檢查這台電腦。還沒安裝 agent 時會顯示官方的安裝指令，還沒登入時按一下按鈕就會開啟它的登入流程，完成後自動繼續。登入由 agent 自己處理，homepigeon 不會看到帳號或密碼。
+3. 依畫面完成工作目錄、LINE、公開網址與配對。
+
+之後可以在「設定 → Agent」更換。更換後的訊息會開始新的對話。
 
 主控台只能在執行 homepigeon 的電腦上開啟。
 
@@ -74,7 +80,7 @@ macOS 可能詢問是否允許 `homepigeon` 存取鑰匙圈，請選擇「永遠
 
 在主控台的「設定 → 自動啟動」開啟或關閉。
 
-- 在你**登入電腦**時啟動，不是開機時，因為需要你的 Claude Code 登入狀態與金鑰儲存區。
+- 在你**登入電腦**時啟動，不是開機時，因為需要 agent 的登入狀態與金鑰儲存區。
 - 以你的身分在背景執行，不需要系統管理員權限，也不會自己打開瀏覽器。
 - 意外結束時不會自動重新啟動，請從圖示的選單重新啟動。
 
@@ -86,7 +92,7 @@ macOS 可能詢問是否允許 `homepigeon` 存取鑰匙圈，請選擇「永遠
 
 在 macOS，homepigeon 每次啟動時會執行一次你的登入 shell，取得和終端機相同的 `PATH`，讓 agent 找得到工具。安裝新工具後重新啟動 homepigeon 即可。Linux 的自動啟動則保存開啟當下的 `PATH`，改變時請關閉再重新開啟。
 
-**其他環境變數不會帶入**，因為其中可能有 API key。如果你的 Claude Code 依賴環境變數，請改寫在 Claude Code 自己的設定檔。
+**其他環境變數不會帶入**，因為其中可能有 API key。如果你的 agent 依賴環境變數，請改寫在它自己的設定檔。
 
 Linux 主機若要在登出後繼續執行，請另外執行 `loginctl enable-linger`。
 
@@ -112,7 +118,7 @@ Linux 主機若要在登出後繼續執行，請另外執行 `loginctl enable-li
 5. 在鑰匙圈存取、Windows 認證管理員或 Linux 的金鑰管理程式中，刪除名稱為 `homepigeon` 的項目
 6. 到 LINE Developers Console 撤銷 Channel access token，並移除 webhook URL；用過自己的 Cloudflare Tunnel 時，也刪除那條 tunnel
 
-Claude Code 自己保存的對話不會被刪除。
+Claude Code 或 Codex 自己保存的對話不會被刪除。
 
 ## 進階：命令列
 

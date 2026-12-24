@@ -20,7 +20,8 @@
 <h1>開始使用</h1>
 <ol class="steps">{% for (name, state) in steps %}<li class="{{ state }}"{% if *state == "now" %} aria-current="step"{% endif %}>{{ name }}{% if *state == "done" %} ✓{% endif %}</li>{% endfor %}</ol>
 <section>
-{% if step == "environment" %}<h2>檢查這台電腦</h2>{% include "forms/environment.html" %}
+{% if step == "agent" %}<h2>選擇 agent</h2>{% include "forms/choose_agent.html" %}
+{% else if step == "environment" %}<h2>檢查這台電腦</h2>{% include "forms/environment.html" %}
 {% else if step == "working-dir" %}<h2>選擇工作目錄</h2>{% include "forms/working_dir.html" %}
 {% else if step == "line" %}<h2>連結 LINE 官方帳號</h2>{% include "forms/line.html" %}
 {% else if step == "public" %}<h2>取得公開網址</h2>{% include "forms/public.html" %}

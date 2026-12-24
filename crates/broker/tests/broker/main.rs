@@ -391,7 +391,7 @@ async fn another_directory_means_a_new_conversation() {
     let other = tempfile::tempdir().unwrap();
     f.work_in(other.path());
     f.say("b").await;
-    let answers = f.expect(&["（工作目錄已變更"]).await;
+    let answers = f.expect(&["（工作目錄或 agent 已變更"]).await;
     assert!(answers[0].ends_with("echo b"));
     f.say("c").await;
     f.expect(&["echo c"]).await;

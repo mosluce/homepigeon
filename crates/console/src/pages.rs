@@ -16,8 +16,8 @@ use homepigeon_broker::{Push, show_input, visible};
 use homepigeon_channel_line::link::LinkState;
 use homepigeon_core::{agent::AgentError, tunnel::TunnelStatus};
 use homepigeon_engine::{
-    AgentState, AutostartState, DirReport, Download, Engine, Finding, Folders, LineState, Overview,
-    PublicKind, PublicState, Refused, Step,
+    AgentKind, AgentState, AutostartState, DirReport, Download, Engine, Finding, Folders, Item,
+    LineState, Overview, PublicKind, PublicState, Refused, Step,
 };
 use homepigeon_store::{ApprovalState, PairingStatus, RunDetails, RunRecord, RunState};
 use serde::{Deserialize, Serialize};
@@ -34,8 +34,8 @@ const PAGE: u32 = 30;
 
 /// One line of the status.
 struct Part {
-    name: &'static str,
-    /// `ok`, `busy`, `bad`, `note` or `off`.
+    name: String,
+    /// `ok`, `busy`, `bad`, `todo`, `note` or `off`.
     level: &'static str,
     text: String,
     /// What to do about it.
@@ -43,9 +43,9 @@ struct Part {
 }
 
 impl Part {
-    fn new(name: &'static str, level: &'static str, text: impl Into<String>) -> Self {
+    fn new(name: impl Into<String>, level: &'static str, text: impl Into<String>) -> Self {
         Self {
-            name,
+            name: name.into(),
             level,
             text: text.into(),
             hint: String::new(),
@@ -65,17 +65,90 @@ struct Forms {
 }
 
 impl Forms {
-    fn agent(&self) -> Part {
-        agent_part(&self.o.agent)
+    fn agent(&self) -> Vec<Part> {
+        agent_parts(&self.o)
     }
 
     fn environment(&self) -> Vec<Part> {
         environment_parts(&self.o)
     }
 
-    /// Whether the first step can end.
+    /// Whether the check can end.
     fn may_continue(&self) -> bool {
-        self.o.environment.allows(&self.o.agent)
+        self.o.environment.is_done(&self.o.agent)
+    }
+
+    /// The check goes on by itself, so the page should keep up with it.
+    fn is_checking(&self) -> bool {
+        match self.o.agent {
+            AgentState::Checking => true,
+            AgentState::Ready(_) => {
+                self.o.next_step() == Some(Step::Environment)
+                    && self.o.environment.place == Finding::Fine
+                    && !self.may_continue()
+                    && !self.may_skip()
+            }
+            AgentState::NotChosen | AgentState::Problem(_) => false,
+        }
+    }
+
+    /// Whether the check stopped at something that can wait.
+    fn may_skip(&self) -> bool {
+        matches!(self.o.agent, AgentState::Ready(_))
+            && self.o.environment.place == Finding::Fine
+            && Item::ALL
+                .iter()
+                .any(|item| matches!(self.o.environment.finding(*item), Finding::Problem(_)))
+    }
+
+    /// Whether anything stops the check. Signing in has its own buttons.
+    fn may_check_again(&self) -> bool {
+        self.may_skip()
+            || matches!(&self.o.agent, AgentState::Problem(e) if *e != AgentError::NotSignedIn)
+    }
+
+    fn agent_name(&self) -> &'static str {
+        name_of(self.o.agent_kind)
+    }
+
+    fn agent_command(&self) -> &'static str {
+        self.o.agent_kind.map_or("", AgentKind::as_str)
+    }
+
+    /// What to run in a terminal to install or update the agent, and where to
+    /// read about it.
+    fn install(&self) -> Option<(&'static str, &'static str)> {
+        let kind = self.o.agent_kind?;
+        matches!(
+            self.o.agent,
+            AgentState::Problem(AgentError::NotFound | AgentError::TooOld { .. })
+        )
+        .then(|| (kind.install_command(), kind.install_guide()))
+    }
+
+    /// The command to sign in with a terminal, if that is what is missing.
+    fn sign_in(&self) -> Option<&'static str> {
+        let kind = self.o.agent_kind?;
+        (self.o.agent == AgentState::Problem(AgentError::NotSignedIn))
+            .then(|| kind.sign_in_command())
+    }
+
+    fn terminal(&self) -> &'static str {
+        if cfg!(windows) {
+            "PowerShell"
+        } else {
+            "終端機"
+        }
+    }
+
+    fn agents(&self) -> [(AgentKind, &'static str); 2] {
+        AgentKind::ALL.map(|kind| {
+            let maker = match kind {
+                AgentKind::Claude => "Anthropic 的 agent，使用你的 Claude 帳號。",
+                AgentKind::Codex => "OpenAI 的 agent，使用你的 ChatGPT 帳號。",
+            };
+            (kind, maker)
+        })
     }
 
     fn public(&self) -> Vec<Part> {
@@ -155,69 +228,76 @@ impl Forms {
     }
 }
 
-fn agent_part(state: &AgentState) -> Part {
-    const NAME: &str = "Agent";
-    let bad = |text: String, hint: &str| Part::new(NAME, "bad", text).hint(hint);
-    match state {
-        AgentState::Checking => Part::new(NAME, "busy", "檢查中"),
+fn name_of(kind: Option<AgentKind>) -> &'static str {
+    kind.map_or("Agent", AgentKind::name)
+}
+
+/// The agent, and then its sign-in if it got that far.
+fn agent_parts(o: &Overview) -> Vec<Part> {
+    let name = name_of(o.agent_kind);
+    let sign_in = |level, text: &str| Part::new(format!("登入 {name}"), level, text);
+    match &o.agent {
+        AgentState::NotChosen => vec![Part::new(name, "off", "尚未選擇")],
+        AgentState::Checking => vec![Part::new(name, "busy", "檢查中")],
         AgentState::Ready(info) => {
-            let text = format!("Claude Code {}（{}）", info.version, info.program.display());
-            Part::new(NAME, "ok", text)
+            let text = format!("{}（{}）", info.version, info.program.display());
+            vec![Part::new(name, "ok", text), sign_in("ok", "已登入")]
         }
         AgentState::Problem(error) => match error {
-            AgentError::NotFound => bad(
-                "找不到 Claude Code".into(),
-                "請先依官方說明安裝，再按「重新檢查」；也可以手動指定路徑。",
-            ),
-            AgentError::TooOld { found, required } => bad(
-                format!("Claude Code {found} 過舊"),
-                &format!("請更新到 {required} 以上，再按「重新檢查」。"),
-            ),
-            AgentError::NotSignedIn => bad(
-                "Claude Code 尚未登入".into(),
-                "請開啟 Claude Code 並完成登入，再按「重新檢查」。homepigeon 不會經手登入資料。",
-            ),
-            AgentError::Failed(reason) => bad(
-                "無法檢查 Claude Code".into(),
-                &format!("程式回報：{}", visible(reason.expose())),
-            ),
+            AgentError::NotFound => vec![Part::new(name, "todo", "這台電腦還沒有安裝")],
+            AgentError::TooOld { found, required } => {
+                let text = format!("目前是 {found}，需要更新到 {required} 以上");
+                vec![Part::new(name, "todo", text)]
+            }
+            AgentError::NotSignedIn => vec![
+                Part::new(name, "ok", "已安裝"),
+                if o.signing_in {
+                    sign_in("busy", "請在瀏覽器完成登入")
+                } else {
+                    sign_in("todo", "尚未登入")
+                },
+            ],
+            AgentError::Failed(reason) => vec![
+                Part::new(name, "bad", "無法檢查")
+                    .hint(format!("程式回報：{}", visible(reason.expose()))),
+            ],
             AgentError::SessionNotFound | AgentError::Cancelled => {
-                bad("無法檢查 Claude Code".into(), "請按「重新檢查」。")
+                vec![Part::new(name, "bad", "無法檢查")]
             }
         },
     }
 }
 
-/// A `need` has to be met; the others only get a note.
+/// What is finished and what is being done, but not what comes later.
 fn environment_parts(o: &Overview) -> Vec<Part> {
-    let part = |name, finding: &Finding, fine: &str, need: bool| match finding {
-        Finding::Checking => Part::new(name, "busy", "檢查中"),
-        Finding::Fine => Part::new(name, "ok", fine),
-        Finding::Problem(problem) if need => Part::new(name, "bad", problem.clone()),
-        Finding::Problem(problem) => Part::new(name, "note", problem.clone()),
-    };
-    let e = &o.environment;
-    let mut parts = Vec::new();
-    // Only worth mentioning if it is wrong.
-    if matches!(e.place, Finding::Problem(_)) {
-        parts.push(part("安裝位置", &e.place, "", true));
+    if let Finding::Problem(problem) = &o.environment.place {
+        return vec![Part::new("安裝位置", "bad", problem.clone())];
     }
-    parts.push(Part {
-        name: "Claude Code",
-        ..agent_part(&o.agent)
-    });
-    parts.push(
-        part("金鑰儲存區", &e.secrets, "可以使用", false)
-            .hint("LINE 憑證會存在系統的金鑰儲存區。如果系統詢問是否允許存取，請選擇允許。"),
-    );
-    parts.push(part("連線到 LINE", &e.line, "可以連線", false));
-    parts.push(part("接收訊息的連接埠", &e.port, "可以使用", false));
-    parts.push(match e.cloudflared {
-        None => Part::new("cloudflared", "busy", "檢查中"),
-        Some(true) => Part::new("cloudflared", "ok", "已安裝"),
-        Some(false) => Part::new("cloudflared", "note", "尚未安裝")
-            .hint("不需要現在處理。設定公開網址時，可以同意由 homepigeon 下載。"),
-    });
+    let mut parts = agent_parts(o);
+    if !matches!(o.agent, AgentState::Ready(_)) {
+        return parts;
+    }
+    for item in Item::ALL {
+        let (name, fine) = match item {
+            Item::Secrets => ("金鑰儲存區", "可以使用"),
+            Item::Line => ("連線到 LINE", "可以連線"),
+            Item::Port => ("接收訊息的連接埠", "可以使用"),
+        };
+        let part = match o.environment.finding(item) {
+            Finding::Waiting => break,
+            Finding::Checking => Part::new(name, "busy", "檢查中"),
+            Finding::Fine => Part::new(name, "ok", fine),
+            Finding::Problem(problem) => Part::new(name, "todo", problem.clone()),
+            Finding::Skipped(problem) => Part::new(name, "note", format!("已略過：{problem}")),
+        };
+        let part = match (item, part.level) {
+            (Item::Secrets, "busy" | "todo") => {
+                part.hint("LINE 憑證會存在系統的金鑰儲存區。如果系統詢問是否允許存取，請選擇允許。")
+            }
+            _ => part,
+        };
+        parts.push(part);
+    }
     parts
 }
 
@@ -281,7 +361,12 @@ fn public_parts(o: &Overview) -> Vec<Part> {
 }
 
 fn all_parts(o: &Overview) -> Vec<Part> {
-    let mut parts = vec![agent_part(&o.agent)];
+    // One line is enough here.
+    let mut parts = agent_parts(o);
+    if parts.len() > 1 {
+        let ready = matches!(o.agent, AgentState::Ready(_));
+        parts.remove(usize::from(ready));
+    }
     parts.push(match &o.working_dir {
         None => Part::new("工作目錄", "off", "尚未選擇"),
         Some(dir) if o.working_dir_exists => Part::new("工作目錄", "ok", dir.clone()),
@@ -333,7 +418,10 @@ fn app_state(o: &Overview) -> AppState {
         return state("attention", "有操作等待你決定".into());
     }
     let parts = all_parts(o);
-    if let Some(part) = parts.iter().find(|part| part.level == "bad") {
+    if let Some(part) = parts
+        .iter()
+        .find(|part| matches!(part.level, "bad" | "todo"))
+    {
         return state("attention", format!("{}需要處理", part.name));
     }
     if parts.iter().any(|part| part.level == "busy") {
@@ -401,7 +489,7 @@ impl RunView {
         let time = run.started_at.and_then(|at| end.duration_since(at).ok());
         let missing = run.missing.iter().map(|server| {
             let status = match server.status.as_str() {
-                "needs-auth" => "需要在 Claude 重新授權",
+                "needs-auth" => "需要在 agent 重新授權",
                 "pending" => "沒有在時限內連線",
                 "failed" => "連線失敗",
                 other => other,
@@ -503,6 +591,7 @@ struct FoldersPage {
 #[template(path = "working_dir.html")]
 struct WorkingDirPage {
     flash: Flash,
+    agent: AgentKind,
     path: String,
     project_files: Vec<&'static str>,
     broad: bool,
@@ -560,9 +649,10 @@ pub async fn setup(
     let o = shared.engine.overview().await?;
     let next = o.next_step();
     if next == Some(Step::Environment) {
-        shared.engine.begin_environment_check();
+        shared.engine.go_on_checking();
     }
     let name = |step| match step {
+        Step::Agent => ("agent", "選擇 agent"),
         Step::Environment => ("environment", "檢查環境"),
         Step::WorkingDir => ("working-dir", "工作目錄"),
         Step::Line => ("line", "LINE 憑證"),
@@ -570,6 +660,7 @@ pub async fn setup(
         Step::Pairing => ("pairing", "配對"),
     };
     let steps = [
+        Step::Agent,
         Step::Environment,
         Step::WorkingDir,
         Step::Line,
@@ -666,6 +757,7 @@ pub async fn settings(
     Extension(session): Session,
     headers: HeaderMap,
 ) -> Result<Response, Failed> {
+    shared.engine.watch_agent();
     let o = shared.engine.overview().await?;
     let flash = take_flash(&shared, &session, &headers);
     let (autostart, program) = shared.engine.autostart().await;
@@ -702,9 +794,10 @@ pub async fn folders(
     }))
 }
 
-pub fn confirm_working_dir(report: &DirReport) -> Response {
+pub fn confirm_working_dir(agent: AgentKind, report: &DirReport) -> Response {
     show(&WorkingDirPage {
         flash: Flash::default(),
+        agent,
         path: report.path.to_string_lossy().into_owned(),
         project_files: report.project_files.clone(),
         broad: report.broad,

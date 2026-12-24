@@ -101,6 +101,8 @@ fn router(shared: Arc<Shared>, shutdown: CancellationToken) -> Router {
             }),
         )
         .route("/environment", post(actions::environment))
+        .route("/choose-agent", post(actions::choose_agent))
+        .route("/sign-in", post(actions::sign_in))
         .route("/agent", post(actions::agent))
         .route("/working-dir", post(actions::working_dir))
         .route("/new-folder", post(actions::new_folder))

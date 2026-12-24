@@ -2,18 +2,21 @@
 
 use homepigeon_broker::{PUSH, PUSH_QUOTA_EXHAUSTED, Push, WORKING_DIR};
 use homepigeon_channel_line::link::REPLACED_WEBHOOK;
-use homepigeon_core::sensitive::Sensitive;
+use homepigeon_core::{agent::AgentError, sensitive::Sensitive};
 use homepigeon_store::{PairingStatus, PendingApproval, RunRecord};
 
 use crate::{
-    AGENT_PROGRAM, AgentState, Download, Engine, Environment, LINE_ACCOUNT, LINK_VERIFIED,
-    LineAccount, LineState, PublicSettings, PublicState, Refused, YES, environment::CONFIRMED,
+    AgentKind, AgentState, Download, Engine, Environment, LINE_ACCOUNT, LINK_VERIFIED, LineAccount,
+    LineState, PublicSettings, PublicState, Refused, YES,
+    agent::{Chosen, SignIn},
+    environment::CONFIRMED,
     lock,
 };
 
 /// The steps of the setup, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Step {
+    Agent,
     Environment,
     WorkingDir,
     Line,
@@ -25,8 +28,12 @@ pub struct Overview {
     pub environment: Environment,
     /// The owner has seen it, or used a version that did not show it.
     pub environment_confirmed: bool,
+    pub agent_kind: Option<AgentKind>,
     pub agent: AgentState,
+    /// Set once the agent worked.
     pub agent_program: Option<String>,
+    pub signing_in: bool,
+    pub sign_in_failed: bool,
     pub working_dir: Option<String>,
     pub working_dir_exists: bool,
     pub account: Option<LineAccount>,
@@ -55,6 +62,7 @@ impl Overview {
     /// counts, so a short interruption does not start the setup again.
     pub fn next_step(&self) -> Option<Step> {
         [
+            (Step::Agent, self.agent_kind.is_some()),
             (
                 Step::Environment,
                 self.environment_confirmed && self.agent_program.is_some(),
@@ -75,12 +83,19 @@ impl Engine {
         let mut overview = self
             .db(move |store| {
                 let working_dir = store.setting(WORKING_DIR)?;
+                let (agent_kind, agent_program) = match Chosen::load(store)? {
+                    Some(chosen) => (Some(chosen.kind), chosen.program),
+                    None => (None, None),
+                };
                 Ok(Overview {
                     environment: Environment::default(),
                     environment_confirmed: working_dir.is_some()
                         || store.setting(CONFIRMED)?.is_some(),
+                    agent_kind,
                     agent: AgentState::Checking,
-                    agent_program: store.setting(AGENT_PROGRAM)?,
+                    agent_program,
+                    signing_in: false,
+                    sign_in_failed: false,
                     working_dir_exists: working_dir
                         .as_ref()
                         .is_some_and(|dir| std::path::Path::new(dir).is_dir()),
@@ -109,8 +124,14 @@ impl Engine {
                 })
             })
             .await?;
-        overview.environment = self.environment();
+        overview.environment = lock(&self.environment).clone();
         overview.agent = self.agent.state.borrow().clone();
+        let signed_out = overview.agent == AgentState::Problem(AgentError::NotSignedIn);
+        match &*lock(&self.sign_in) {
+            SignIn::Running(_) => overview.signing_in = signed_out,
+            SignIn::Failed => overview.sign_in_failed = signed_out,
+            SignIn::Idle => {}
+        }
         overview.no_keychain = *lock(&self.no_keychain);
         overview.line = self.line.borrow().clone();
         overview.public_state = self.public_state();

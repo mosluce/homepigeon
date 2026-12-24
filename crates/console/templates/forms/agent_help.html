@@ -1,0 +1,16 @@
+{% if let Some((command, guide)) = f.install() %}
+<p>開啟{{ f.terminal() }}，貼上這行官方的安裝指令並執行：</p>
+<div class="row"><pre class="command">{{ command }}</pre><button class="plain" type="button" data-copy="{{ command }}">複製</button></div>
+<p class="muted">安裝完成後，這裡會自動繼續。<a href="{{ guide }}" target="_blank" rel="noreferrer">官方安裝說明</a></p>
+{% endif %}
+{% if let Some(command) = f.sign_in() %}
+{% if f.o.signing_in %}
+<p>已啟動 {{ f.agent_name() }} 的登入流程，請在瀏覽器完成。完成後，這裡會自動繼續。</p>
+<form method="post" action="sign-in"><button class="plain" name="action" value="cancel">取消</button></form>
+{% else %}
+{% if f.o.sign_in_failed %}<p class="flash bad" role="status">登入沒有完成，可以再試一次。</p>{% endif %}
+<p>按下按鈕後，{{ f.agent_name() }} 會開啟瀏覽器讓你登入。登入由 {{ f.agent_name() }} 處理，homepigeon 不會看到你的帳號或密碼。</p>
+<form method="post" action="sign-in"><button name="action" value="start">登入 {{ f.agent_name() }}</button></form>
+{% endif %}
+<p class="muted">瀏覽器沒有開啟時，也可以在{{ f.terminal() }}執行 <code>{{ command }}</code> 登入。</p>
+{% endif %}

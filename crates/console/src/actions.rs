@@ -10,7 +10,7 @@ use axum::{
 };
 use homepigeon_broker::Push;
 use homepigeon_core::{agent::ApprovalId, sensitive::Sensitive};
-use homepigeon_engine::{PublicKind, Refused};
+use homepigeon_engine::{AgentKind, PublicKind, Refused};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 
@@ -78,11 +78,52 @@ pub async fn environment(
     Extension(session): Session,
     Form(form): Form<EnvironmentForm>,
 ) -> Response {
-    let result = if form.action == "continue" {
-        shared.engine.confirm_environment().await
+    // The page shows how it goes.
+    let result = match form.action.as_str() {
+        "continue" => shared.engine.confirm_environment().await,
+        "skip" => {
+            shared.engine.skip_check();
+            Ok(())
+        }
+        _ => {
+            shared.engine.check_again();
+            Ok(())
+        }
+    };
+    finish_setting(&shared, &session, result.map(|()| ""), String::new()).await
+}
+
+#[derive(Deserialize)]
+pub struct ChooseAgentForm {
+    /// Empty to choose again.
+    #[serde(default)]
+    kind: String,
+}
+
+pub async fn choose_agent(
+    State(shared): Console,
+    Extension(session): Session,
+    Form(form): Form<ChooseAgentForm>,
+) -> Response {
+    let kind = AgentKind::parse(&form.kind);
+    let result = shared.engine.choose_agent(kind).await;
+    finish_setting(&shared, &session, result.map(|()| ""), String::new()).await
+}
+
+#[derive(Deserialize)]
+pub struct SignInForm {
+    action: String,
+}
+
+pub async fn sign_in(
+    State(shared): Console,
+    Extension(session): Session,
+    Form(form): Form<SignInForm>,
+) -> Response {
+    let result = if form.action == "start" {
+        shared.engine.start_sign_in().await
     } else {
-        // The page shows how it goes.
-        shared.engine.repeat_environment_check();
+        shared.engine.cancel_sign_in();
         Ok(())
     };
     finish_setting(&shared, &session, result.map(|()| ""), String::new()).await
@@ -126,7 +167,16 @@ pub async fn working_dir(
         shared.engine.set_working_dir(&form.path).await
     } else {
         match shared.engine.inspect_dir(&form.path).await {
-            Ok(report) => return pages::confirm_working_dir(&report),
+            Ok(report) => {
+                // The page says what the agent may do there.
+                let kind = shared
+                    .engine
+                    .overview()
+                    .await
+                    .ok()
+                    .and_then(|o| o.agent_kind);
+                return pages::confirm_working_dir(kind.unwrap_or(AgentKind::Claude), &report);
+            }
             Err(error) => Err(error),
         }
     };

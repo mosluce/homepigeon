@@ -37,6 +37,14 @@ async function loop() {
   } catch {
     document.getElementById("offline").hidden = false;
   }
-  setTimeout(loop, 2000);
+  // Something on the page is about to change.
+  setTimeout(loop, document.querySelector("[data-busy]") ? 400 : 2000);
 }
-setTimeout(loop, 2000);
+setTimeout(loop, 400);
+
+document.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-copy]");
+  if (!button) return;
+  await navigator.clipboard.writeText(button.dataset.copy);
+  button.textContent = "已複製";
+});

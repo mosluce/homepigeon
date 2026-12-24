@@ -9,15 +9,16 @@ use homepigeon_core::{agent::ApprovalId, sensitive::Sensitive};
 use homepigeon_store::{RunDetails, RunRecord, StartPairingError, Store, secrets::SecretName};
 use serde::{Deserialize, Serialize};
 
-use crate::{AGENT_PROGRAM, AgentState, Engine, LINE_ACCOUNT, LINK_VERIFIED, Refused, lock};
+use crate::{Engine, LINE_ACCOUNT, LINK_VERIFIED, Refused, lock};
 #[cfg(target_os = "linux")]
 use crate::{SECRETS_IN_FILE, YES};
 
 /// What the agent runs or obeys without asking, if it is in the directory.
-const PROJECT_FILES: [&str; 3] = [
+const PROJECT_FILES: [&str; 4] = [
     ".claude/settings.json",
     ".claude/settings.local.json",
     ".mcp.json",
+    ".codex/config.toml",
 ];
 
 /// The official account, for showing. Holds no secret.
@@ -72,53 +73,6 @@ impl Engine {
                 tracing::warn!(%error, "the autostart failed");
                 Refused::Invalid(error.to_string())
             })
-    }
-
-    /// Checks the agent that is set, or looks for one if there is none or it
-    /// is gone.
-    pub async fn check_agent(&self) -> Result<(), Refused> {
-        self.agent.state.send_replace(AgentState::Checking);
-        let saved = self.db(|store| store.setting(AGENT_PROGRAM)).await?;
-        let program = saved.clone().map(PathBuf::from);
-        let state = match self.agent.with(program).probe().await {
-            Err(homepigeon_core::agent::AgentError::NotFound) if saved.is_some() => {
-                self.agent.with(None).probe().await
-            }
-            result => result,
-        };
-        match state {
-            Ok(info) => {
-                let found = info.program.to_string_lossy().into_owned();
-                if saved.as_ref() != Some(&found) {
-                    self.db(move |store| store.set_setting(AGENT_PROGRAM, &found))
-                        .await?;
-                }
-                self.agent.state.send_replace(AgentState::Ready(info));
-            }
-            Err(error) => {
-                self.agent.state.send_replace(AgentState::Problem(error));
-            }
-        }
-        Ok(())
-    }
-
-    /// Uses this program from now on if it works.
-    pub async fn set_agent(&self, program: &str) -> Result<(), Refused> {
-        let program = PathBuf::from(unquote(program));
-        if !program.is_absolute() {
-            return Err(Refused::invalid("請填入完整的絕對路徑。"));
-        }
-        let info = self
-            .agent
-            .with(Some(program))
-            .probe()
-            .await
-            .map_err(|error| Refused::Invalid(homepigeon_broker::agent_error(&error)))?;
-        let found = info.program.to_string_lossy().into_owned();
-        self.db(move |store| store.set_setting(AGENT_PROGRAM, &found))
-            .await?;
-        self.agent.state.send_replace(AgentState::Ready(info));
-        Ok(())
     }
 
     pub async fn inspect_dir(&self, path: &str) -> Result<DirReport, Refused> {

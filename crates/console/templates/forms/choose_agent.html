@@ -1,0 +1,4 @@
+<p>選擇要用哪一個 agent 回覆訊息。homepigeon 使用你自己安裝並登入的程式，沒有的話下一步會帶你安裝和登入。之後可以在設定更換。</p>
+{% for (kind, maker) in f.agents() %}<form class="choice" method="post" action="choose-agent"><button name="kind" value="{{ kind.as_str() }}">{{ kind.name() }}</button>
+<span class="muted">{{ maker }}</span></form>
+{% endfor %}
