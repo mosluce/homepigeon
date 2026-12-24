@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Installs from the image the way a user does, and uses it: test.sh <image.dmg> <version>
-# Leaves /Applications and the user's data alone.
+# Leaves /Applications and the user's data alone. With SIGN_IDENTITY set, the
+# system must also accept the image and the app as notarized.
 set -euo pipefail
 
 image=$1 version=$2
@@ -21,6 +22,11 @@ hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" "$image"
 cp -R "$mount/homepigeon.app" "$app"
 hdiutil detach -quiet "$mount"
 codesign --verify --deep --strict "$app"
+if [ -n "${SIGN_IDENTITY:-}" ]; then
+  xcrun stapler validate "$image"
+  spctl --assess --verbose --type open --context context:primary-signature "$image"
+  spctl --assess --verbose --type execute "$app"
+fi
 "$here/../../scripts/smoke.sh" "$program" "$version"
 
 open -n "$app" --args --data-dir "$data" --at-sign-in

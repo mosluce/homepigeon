@@ -20,7 +20,7 @@
 | Linux x64 | `linux-x64.tar.gz` |
 | Linux arm64 | `linux-arm64.tar.gz` |
 
-目前的版本**沒有程式碼簽章**，第一次開啟時系統會警告。放行之前，請先計算下載檔的 SHA-256，並與同一個 release 的 `SHA256SUMS` 比對：
+macOS 版從 0.3.0 之後的版本開始有 Developer ID 簽章，並經過 Apple 公證。**Windows 版，以及 0.3.0（含）以前的 macOS 版沒有程式碼簽章**，第一次開啟時系統會警告。放行之前，請先計算下載檔的 SHA-256，並與同一個 release 的 `SHA256SUMS` 比對：
 
 ```sh
 shasum -a 256 homepigeon-*.dmg           # macOS
@@ -33,7 +33,7 @@ Get-FileHash homepigeon-*.exe            # Windows PowerShell
 ### macOS
 
 1. 開啟 `.dmg`，把 homepigeon 拖到「應用程式」。不要直接在映像檔裡開啟。
-2. 從「應用程式」開啟 homepigeon。系統擋下時，到「系統設定 → 隱私權與安全性」選擇「強制打開」。
+2. 從「應用程式」開啟 homepigeon，系統詢問時選擇「打開」。0.3.0 沒有簽章，會被系統擋下，請到「系統設定 → 隱私權與安全性」選擇「強制打開」。
 3. 選單列右側會出現鴿子圖示。選單列放不下時 macOS 會把圖示藏起來，這時再開啟一次 homepigeon，就會打開主控台。
 
 ### Windows
