@@ -1,5 +1,6 @@
 [package]
 name = "homepigeon"
+default-run = "homepigeon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
