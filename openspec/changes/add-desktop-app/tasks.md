@@ -6,16 +6,16 @@
 ## 2. 桌面程式
 
 - [x] 2.1 Console 提供桌面程式用的狀態，需要金鑰，不含訊息內容
-- [ ] 2.2 實作 broker 的啟動、接上、重新啟動、結束與異常結束，並以真實的 broker process 測試
+- [x] 2.2 實作 broker 的啟動、接上、重新啟動、結束與異常結束，並以真實的 broker process 測試
 - [x] 2.3 macOS 從登入 shell 取得 `PATH`，測試時限與失敗
 - [x] 2.4 繪製圖示，實作 macOS 與 Windows 的常駐圖示與選單
-- [ ] 2.5 自動啟動改為桌面程式，並在 CI 以各系統的登入機制測試
+- [x] 2.5 自動啟動改為桌面程式，並在 CI 以各系統的登入機制測試
 
 ## 3. 安裝檔
 
-- [ ] 3.1 macOS `.app` 與 `.dmg`，CI 從 `.dmg` 安裝並啟動
-- [ ] 3.2 Windows 安裝程式，CI 測試安裝、執行中升級與移除
-- [ ] 3.3 release workflow 改發佈安裝檔
+- [x] 3.1 macOS `.app` 與 `.dmg`，CI 從 `.dmg` 安裝並啟動
+- [x] 3.2 Windows 安裝程式，CI 測試安裝、執行中升級與移除
+- [x] 3.3 release workflow 改發佈安裝檔
 - [x] 3.4 更新安裝文件與 README
 
 ## 4. 實機驗證
