@@ -279,7 +279,7 @@ impl Broker {
                 None => return Ok(false),
             },
         };
-        let message = approval::message(&request.request, request.agent.as_deref());
+        let message = approval::message(&request.request, request.number, request.agent.as_deref());
         let is_push = ticket.is_none();
         let result = match ticket {
             Some(ticket) => self.channel.reply(ticket.handle, &message).await,

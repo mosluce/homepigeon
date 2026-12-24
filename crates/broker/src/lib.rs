@@ -32,7 +32,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::delivery::Ticket;
 pub use crate::{
-    approval::{show_input, visible},
+    approval::{show_input, summary, visible},
     delivery::Push,
     text::agent_error,
 };

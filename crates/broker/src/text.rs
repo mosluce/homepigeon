@@ -48,9 +48,14 @@ pub fn took_over(agent: &str, stopped: u32) -> String {
     format!("（現在由「{agent}」回覆，這是新的對話。{stopped}）")
 }
 
-pub fn asks(agent: Option<&str>) -> String {
+/// `number` tells the requests of one run apart.
+pub fn asks(agent: Option<&str>, number: u32, action: &str) -> String {
     let agent = agent.map(|name| format!("「{name}」")).unwrap_or_default();
-    format!("{agent}需要你的同意才能執行：")
+    let number = match number {
+        0 | 1 => String::new(),
+        number => format!("第 {number} 個請求："),
+    };
+    format!("{number}{agent}需要你的同意才能{action}：")
 }
 
 pub fn status(running_for: Option<Duration>, work: Workload, agent: Option<&str>) -> String {

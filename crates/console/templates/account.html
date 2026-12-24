@@ -9,7 +9,7 @@
 <p class="muted">LINE 官方帳號 {{ a.line.account.basic_id }}</p>
 <div id="account-live" data-live><ul class="parts">{% for part in a.parts() %}{% call macros::part(part) %}{% endcall %}{% endfor %}</ul>
 {% include "forms/webhook.html" %}</div>
-<section><h2>Agent</h2>{% include "forms/answer.html" %}</section>
+<section id="agent"><h2>Agent</h2>{% include "forms/answer.html" %}</section>
 <section><h2>配對</h2>{% include "forms/pairing.html" %}</section>
 <section><h2>聊天室選單</h2>
 <p>在 LINE 聊天室下方顯示新對話、停止與狀態按鈕，不必打指令。</p>

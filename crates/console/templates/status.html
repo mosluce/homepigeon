@@ -11,7 +11,7 @@
 <h2>等待你的決定</h2>
 {% for a in approvals %}
 <div class="card">
-<p>{{ a.agent }}想使用 <strong>{{ a.tool }}</strong>：</p>
+<p>{% if a.number > 1 %}第 {{ a.number }} 個請求：{% endif %}{{ a.agent }}想{% if let Some((action, target)) = a.summary.as_ref() %}{{ action }} <strong>{{ target }}</strong>（{{ a.tool }}）{% else %}使用 <strong>{{ a.tool }}</strong>{% endif %}：</p>
 {% if !a.account.is_empty() %}<p class="muted">官方帳號：{{ a.account }}</p>{% endif %}
 <pre>{{ a.input }}</pre>
 <form class="row" method="post" action="decide"><input type="hidden" name="id" value="{{ a.id }}">

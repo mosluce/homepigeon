@@ -31,5 +31,5 @@
 
 - [x] 5.1 更新安裝、LINE 設定、安全說明、README 與變更紀錄，寫明 agent 之間沒有隔離，以及如何還原備份
 - [x] 5.2 `cargo test --workspace`、`clippy` 與 `cargo deny check` 在 Windows、Linux、macOS 的 CI 通過
-- [ ] 5.3 以 0.3.0 建立的真實資料目錄副本升級，確認設定、配對與對話都保留
-- [ ] 5.4 以真實帳號同時登入 Claude Code 與 Codex，從 LINE 各完成一次工作，並在工作執行中更換 agent，確認原本的工作已停止（使用者）
+- [x] 5.3 以 0.3.0 建立的真實資料目錄副本升級，確認設定、配對與對話都保留
+- [x] 5.4 以真實帳號同時登入 Claude Code 與 Codex，從 LINE 各完成一次工作，並在工作執行中更換 agent，確認原本的工作已停止（使用者）

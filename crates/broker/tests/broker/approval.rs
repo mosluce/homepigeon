@@ -62,9 +62,10 @@ async fn requests_made_at_once_are_shown_one_after_the_other() {
     f.sees(&[&asks("one")]).await;
     f.asked(2).await;
     f.act(f.button(0)).await;
-    f.sees(&[&asks("one"), &asks("two")]).await;
+    let second = format!("第 2 個請求：{}", asks("two"));
+    f.sees(&[&asks("one"), &second]).await;
     f.act(f.button(1)).await;
-    f.sees(&[&asks("one"), &asks("two"), "[Allow, Deny]"]).await;
+    f.sees(&[&asks("one"), &second, "[Allow, Deny]"]).await;
 }
 
 #[tokio::test]

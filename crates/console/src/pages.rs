@@ -12,7 +12,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{Html, IntoResponse, Redirect, Response},
 };
-use homepigeon_broker::{show_input, visible};
+use homepigeon_broker::{show_input, summary, visible};
 use homepigeon_core::{agent::AgentError, tunnel::TunnelStatus};
 use homepigeon_engine::{
     AgentKind, AgentState, AutostartState, ChannelId, DirReport, Download, Engine, Finding,
@@ -326,6 +326,10 @@ struct ApprovalView {
     /// The official account it works for. Empty if the page says it already.
     account: String,
     tool: String,
+    /// What it wants to do and to what, if that is known.
+    summary: Option<(&'static str, String)>,
+    /// Which one of its run this is, from 1.
+    number: u32,
     input: String,
     state: &'static str,
 }
@@ -341,6 +345,8 @@ impl ApprovalView {
             agent: agent.map_or("Agent".into(), |name| format!("「{name}」")),
             account: String::new(),
             tool: visible(&request.tool),
+            summary: summary(request),
+            number: 1,
             input: show_input(request.input.expose()),
             state: match state {
                 ApprovalState::Pending => "等待決定",
@@ -605,6 +611,7 @@ pub async fn status(
                 let state = ApprovalState::Pending;
                 let account = o.account(&a.channel);
                 ApprovalView {
+                    number: a.number,
                     account: account.map_or(String::new(), |line| line.account.name.clone()),
                     ..ApprovalView::new(&a.request, a.agent.as_deref(), state)
                 }

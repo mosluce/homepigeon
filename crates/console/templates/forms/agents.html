@@ -4,4 +4,5 @@
 <li><strong>{{ agent.name }}</strong>　{{ f.kind_name(agent) }}{% let answers = f.answers(agent) %}{% if !answers.is_empty() %}，正在回覆{{ answers }}{% endif %}　<a href="agent?agent={{ agent.id }}">修改</a><br>
 <span class="muted"><code>{{ agent.working_dir.display() }}</code></span></li>{% endfor %}
 </ul>
-<p><a class="button" href="agent">新增 agent</a></p>{% endif %}
+{% if f.o.agents.len() > 1 && !f.o.accounts.is_empty() %}<p>更換由哪一個 agent 回覆：{% for account in f.accounts() %}{% if !loop.first %}、{% endif %}<a href="account?id={{ account.id|urlencode }}#agent">{{ account.name }}</a>{% endfor %}</p>
+{% endif %}<p><a class="button" href="agent">新增 agent</a></p>{% endif %}

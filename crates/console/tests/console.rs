@@ -1329,7 +1329,11 @@ async fn agents_are_added_changed_and_removed() {
 #[tokio::test]
 async fn another_agent_answers_after_the_owner_agreed_to_stop_the_work() {
     let f = Fixture::ready(Some(request("request-1"))).await;
-    f.add("<i>工作", "codex").await;
+    let link = format!("account?id={}#agent", f.id(&f.line).await);
+    // There is nothing to choose from yet.
+    assert!(!f.page("settings").await.contains(&link));
+    let page = f.add("<i>工作", "codex").await;
+    assert!(page.contains(&link), "{page}");
     f.say("me", "one").await;
     let page = f.wait_for("status", "允許這一次").await;
     assert!(page.contains("「Claude Code」想使用"));
