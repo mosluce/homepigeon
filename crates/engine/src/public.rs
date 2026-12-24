@@ -16,7 +16,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{Engine, RETRY, Refused, YES, lock};
+use crate::{Engine, Field, RETRY, Refused, YES, lock};
 
 const KIND: &str = "public_kind";
 const URL: &str = "public_url";
@@ -121,7 +121,9 @@ impl Engine {
             String::new()
         } else {
             PublicUrl::parse(url)
-                .map_err(|_| Refused::invalid("網址的格式應為 https://bot.example.com。"))?
+                .map_err(|_| {
+                    Refused::field(Field::Url, "網址的格式應為 https://bot.example.com。")
+                })?
                 .as_str()
                 .to_string()
         };
@@ -129,7 +131,8 @@ impl Engine {
         if kind == PublicKind::Named {
             if !token.expose().trim().is_empty() {
                 let token = tunnel_token(token.expose()).ok_or_else(|| {
-                    Refused::invalid(
+                    Refused::field(
+                        Field::TunnelToken,
                         "這不是 cloudflared 的 tunnel token，請從 Cloudflare 重新複製。",
                     )
                 })?;
@@ -137,7 +140,7 @@ impl Engine {
                     .await?;
                 token_saved = true;
             } else if !token_saved {
-                return Err(Refused::invalid("請填入 tunnel token。"));
+                return Err(Refused::field(Field::TunnelToken, "請填入 tunnel token。"));
             }
         } else if token_saved {
             self.with_secrets(|secrets| secrets.delete(&SecretName::TunnelToken))

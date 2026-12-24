@@ -1,0 +1,44 @@
+{# Every setting of one official account. In the settings if there is only one, or else on its own page. #}
+<div class="item" id="answer">
+<details{% if open == "answer" %} open{% endif %}><summary>{% let now = a.value("answer") %}<span class="what"><strong>回覆的 agent</strong><small id="answer-now" data-live><span class="{{ now.0 }}">{{ now.1 }}</span></small></span><span class="change" aria-hidden="true">更換</span></summary>
+<div class="body">{% if open == "answer" %}{% call macros::result(f.flash, "answer") %}{% endcall %}{% endif %}
+{% include "forms/answer.html" %}</div></details>
+{% if open != "answer" %}{% call macros::result(f.flash, "answer") %}{% endcall %}{% endif %}
+</div>
+<div class="item" id="line">
+<details{% if open == "line" %} open{% endif %}><summary>{% let now = a.value("line") %}<span class="what"><strong>憑證</strong><small id="line-now" data-live><span class="{{ now.0 }}">{{ now.1 }}</span></small></span><span class="change" aria-hidden="true">更換</span></summary>
+<div class="body">{% if open == "line" %}{% call macros::result(f.flash, "line") %}{% endcall %}{% endif %}
+{% include "forms/line.html" %}</div></details>
+{% if open != "line" %}{% call macros::result(f.flash, "line") %}{% endcall %}{% endif %}
+</div>
+<div class="item" id="webhook">
+<details{% if open == "webhook" %} open{% endif %}><summary>{% let now = a.value("webhook") %}<span class="what"><strong>Webhook</strong><small id="webhook-now" data-live><span class="{{ now.0 }}">{{ now.1 }}</span></small></span><span class="change" aria-hidden="true">查看</span></summary>
+<div class="body">{% if open == "webhook" %}{% call macros::result(f.flash, "webhook") %}{% endcall %}{% endif %}
+<div id="webhook-live" data-live><ul class="parts">{% call macros::part(a.webhook()) %}{% endcall %}</ul>
+{% include "forms/webhook.html" %}</div></div></details>
+{% if open != "webhook" %}{% call macros::result(f.flash, "webhook") %}{% endcall %}{% endif %}
+</div>
+<div class="item" id="pairing">
+<details{% if open == "pairing" %} open{% endif %}><summary>{% let now = a.value("pairing") %}<span class="what"><strong>配對</strong><small id="pairing-now" data-live><span class="{{ now.0 }}">{{ now.1 }}</span></small></span><span class="change" aria-hidden="true">變更</span></summary>
+<div class="body">{% if open == "pairing" %}{% call macros::result(f.flash, "pairing") %}{% endcall %}{% endif %}
+{% include "forms/pairing.html" %}</div></details>
+{% if open != "pairing" %}{% call macros::result(f.flash, "pairing") %}{% endcall %}{% endif %}
+</div>
+<div class="item" id="rich-menu">
+{# Asks LINE, so the script loads it once after the rest of the page. #}
+<div data-load="rich-menu-row?id={{ a.line.id()|urlencode }}"><div class="line"><span class="what"><strong>圖文選單</strong><small data-loading="查詢中…">在 LINE 聊天室下方顯示新對話、停止與狀態按鈕</small></span><a href="rich-menu?id={{ a.line.id()|urlencode }}">查看與變更</a></div></div>
+{% call macros::result(f.flash, "rich-menu") %}{% endcall %}
+</div>
+<div class="item" id="push">
+<form class="line" method="post" action="push"><input type="hidden" name="account" value="{{ a.line.id() }}"><span class="what"><strong id="push-name">主動通知</strong><small>預設只用免費的回覆訊息。開啟後會<strong>消耗這個官方帳號的訊息額度</strong>，超過方案額度可能產生費用或無法傳送。</small></span>
+<span class="row"><select name="push" aria-labelledby="push-name">
+<option value="off"{% if a.push_is("off") %} selected{% endif %}>關閉</option>
+<option value="approvals"{% if a.push_is("approvals") %} selected{% endif %}>只通知權限請求</option>
+<option value="approvals_and_results"{% if a.push_is("approvals_and_results") %} selected{% endif %}>通知權限請求與結果</option>
+</select><button data-changed>儲存</button></span></form>
+{% call macros::result(f.flash, "push") %}{% endcall %}
+{% if a.line.push_quota_exhausted %}<p class="flash bad">官方帳號的訊息額度已用完。結果仍會保留，在 LINE 點「查看結果」或傳送任何訊息即可取得。</p>{% endif %}
+</div>
+<div class="item" id="remove">
+<form class="line" method="post" action="remove-account"><input type="hidden" name="account" value="{{ a.line.id() }}"><span class="what"><strong>移除官方帳號</strong><small>停止它的工作，並刪除這台電腦上的憑證、配對與對話。下一步會先說明影響。</small></span><button class="danger">移除…</button></form>
+</div>

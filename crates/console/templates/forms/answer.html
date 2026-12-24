@@ -3,4 +3,4 @@
 {% include "forms/choices.html" %}
 <p class="muted">更換後會開始新的對話，換回來也不會接續先前的對話。不需要重新配對。</p>
 <button>更換 agent</button></form>
-{% else if let Some(agent) = a.line.agent.as_ref() %}<p>由「{{ agent.name }}」回覆。需要其他 agent 時，請先在<a href="settings">設定</a>新增。</p>{% endif %}
+{% else if let Some(agent) = a.line.agent.as_ref() %}<p>由「{{ agent.name }}」回覆。需要其他 agent 時，請先在<a href="settings#agents">設定</a>新增。</p>{% endif %}

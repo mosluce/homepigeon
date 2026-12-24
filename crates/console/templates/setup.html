@@ -4,7 +4,7 @@
 {% block nav %}{% call macros::nav("") %}{% endcall %}{% endblock %}
 {% block step %}{{ step }}{% endblock %}
 {% block content %}
-{% call macros::flash(f.flash) %}{% endcall %}
+{% if flash_on_top() %}{% call macros::flash(f.flash) %}{% endcall %}{% endif %}
 {% if step == "finished" %}
 <h1>設定完成</h1>
 <p>現在可以從 LINE 傳送訊息給官方帳號，由這台電腦上的 agent 回覆。</p>
@@ -13,7 +13,7 @@
 <li><code>/stop</code> 停止目前的工作</li>
 <li><code>/status</code> 查看狀態</li>
 </ul>
-<p>不想打指令的話，可以{% if let Some(a) = f.account() %}<a href="rich-menu?id={{ a.line.id()|urlencode }}">在聊天室下方加上按鈕</a>{% endif %}。</p>
+<p>不想打指令的話，可以{% if let Some(a) = f.account() %}<a href="rich-menu?id={{ a.line.id()|urlencode }}">開啟圖文選單</a>{% endif %}，在聊天室下方顯示按鈕。</p>
 <p>執行超過約 50 秒時，會先收到「查看結果」按鈕，點一下就能取得回覆。電腦休眠或關機時收不到訊息。</p>
 <p>想在每次登入電腦時自動啟動，可以到<a href="settings">設定</a>開啟。</p>
 <p><a href="status">查看狀態</a></p>

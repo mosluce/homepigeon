@@ -61,7 +61,9 @@ impl Engine {
 fn refused(error: MenuError) -> Refused {
     let error = match error {
         MenuError::NeedsConsent => {
-            return Refused::invalid("官方帳號正在使用另一個選單，沒有變更。請先勾選確認。");
+            return Refused::invalid(
+                "官方帳號正在使用另一個圖文選單，沒有變更。請看過說明後再確認一次。",
+            );
         }
         MenuError::Store(error) => return Refused::Store(error),
         MenuError::Line(error) => error,

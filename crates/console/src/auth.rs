@@ -36,8 +36,30 @@ pub struct Flash {
     pub text: String,
     /// What was typed, to correct it. Never a secret.
     pub input: String,
-    /// The kind of the agent program, if it was the path of one.
-    pub about: &'static str,
+    /// The setting it is about, or empty.
+    pub item: &'static str,
+    /// The name of the input that has to change, or empty.
+    pub field: &'static str,
+    /// What was chosen for the public URL.
+    pub kind: String,
+    pub port: String,
+}
+
+impl Flash {
+    /// Whether it belongs to this setting as a whole.
+    pub fn is_on(&self, item: &str) -> bool {
+        !self.text.is_empty() && self.item == item && self.field.is_empty()
+    }
+
+    /// What is wrong with this input.
+    pub fn wrong(&self, field: &str) -> Option<&str> {
+        (self.error && self.field == field).then_some(self.text.as_str())
+    }
+
+    /// What was typed for this setting and refused.
+    pub fn typed(&self, item: &str) -> Option<&str> {
+        (self.error && self.item == item && !self.input.is_empty()).then_some(self.input.as_str())
+    }
 }
 
 struct Session {

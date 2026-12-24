@@ -1,15 +1,19 @@
 # environment-check Specification
 
 ## Purpose
-在設定時逐項檢查這台電腦是否具備執行 homepigeon 與所選 agent 的條件，一次只處理一個問題，並以擁有者看得懂的方式說明該如何處理。
+定義首次設定時如何依序檢查這台電腦需要的東西、有問題時停在哪一項，以及哪些項目可以先略過、哪些通過之前不能繼續。
 
 ## Requirements
 ### Requirement: 第一次啟動時檢查環境
-選擇 agent 之後，設定 SHALL 檢查程式位置、所選 agent 的安裝、版本與登入狀態、金鑰儲存區、到 LINE 的連線與接收訊息的連接埠，並顯示結果與處理方式。MUST NOT 讀取或顯示 agent 的登入憑證。
+首次設定 SHALL 在使用者選擇 agent 之後、選擇工作目錄之前，檢查程式的安裝位置、所選 agent 的安裝、版本與登入狀態、金鑰儲存區、到 LINE 的連線與接收訊息的連接埠，並說明有問題的項目如何處理。MUST NOT 讀取或顯示 agent 的登入憑證；檢查 LINE 的連線時 MUST NOT 傳送使用者的憑證或識別資料。
 
 #### Scenario: 第一次開啟
 - **WHEN** 使用者安裝後第一次開啟 homepigeon
 - **THEN** 瀏覽器自動開啟主控台，選擇 agent 後開始檢查
+
+#### Scenario: agent 還不能使用
+- **WHEN** 找不到所選的 agent、版本過舊或尚未登入
+- **THEN** 說明該 agent 的處理方式，完成之前不能繼續
 
 #### Scenario: 從映像檔直接執行
 - **WHEN** 使用者在 macOS 沒有先把程式拖到「應用程式」就開啟
@@ -33,4 +37,3 @@
 #### Scenario: 其他項目有問題
 - **WHEN** 金鑰儲存區、LINE 連線或連接埠沒有通過
 - **THEN** 停在那一項，使用者可以重新檢查或先略過
-

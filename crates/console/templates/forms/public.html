@@ -1,6 +1,6 @@
 <p>LINE 需要一個公開網址，才能把訊息送到這台電腦。公開的只有接收 LINE 訊息的部分，這個主控台不會公開。所有官方帳號共用這個網址。</p>
 <div id="public-live" data-live>
-<ul class="parts">{% for part in f.public() %}{% call macros::part(part) %}{% endcall %}{% endfor %}</ul>
+<ul class="parts">{% call macros::part(f.public()) %}{% endcall %}</ul>
 {% if f.needs_cloudflared() %}
 {% if let Some(done) = f.downloaded() %}<p role="status">正在下載 cloudflared：{{ done }}</p>
 {% else %}{% if let Some((size, version, url)) = f.release() %}
@@ -12,35 +12,26 @@
 </div>
 {% endif %}{% endif %}
 {% endif %}
-{% if f.quick_fails() %}
-<div class="warning"><p>臨時網址目前連不上。可以等它自動重試，或改用下方的「自己的 Cloudflare Tunnel」或「自備網址」。</p></div>
-{% endif %}
 </div>
 
-<details name="public"{% if f.o.public.kind.is_none() || f.has_kind("quick") %} open{% endif %}><summary>臨時網址（適合試用）</summary>
-<p>不需要帳號，由 Cloudflare 提供。每次啟動都會更換，<strong>不保證可用</strong>。</p>
-<form method="post" action="public">
-<input type="hidden" name="kind" value="quick">
-<label>本機連接埠<input type="number" name="port" min="0" max="65535" required value="{{ f.o.public.port }}"></label>
-<button>{% if f.has_kind("quick") %}儲存並重新連線{% else %}使用臨時網址{% endif %}</button>
-</form></details>
-
-<details name="public"{% if f.has_kind("named") %} open{% endif %}><summary>自己的 Cloudflare Tunnel（適合長期使用）</summary>
-<p>網址固定不變，需要 Cloudflare 帳號與網域。在 Cloudflare 建立 tunnel 後，新增一個 public hostname，service 填 <code>http://127.0.0.1:{{ f.o.public.port }}</code>（與下方的連接埠相同）。</p>
-<form method="post" action="public" autocomplete="off">
-<input type="hidden" name="kind" value="named">
-<label>公開網址<input type="url" name="url" placeholder="https://bot.example.com" required value="{% if f.has_kind("named") %}{{ f.o.public.url }}{% endif %}"></label>
-<label>Tunnel token<input type="password" name="token" autocomplete="off"{% if f.o.public.token_saved %} placeholder="••••••••（已儲存，留空則不變更）"{% else %} required{% endif %}></label>
-<label>本機連接埠<input type="number" name="port" min="0" max="65535" required value="{{ f.o.public.port }}"></label>
+<form class="public" method="post" action="public" autocomplete="off">
+<fieldset><legend>公開網址的來源</legend>
+<label class="option"><input type="radio" name="kind" value="quick"{% if f.public_kind() == "quick" %} checked{% endif %}><span>臨時網址<small>適合試用。不需要帳號，由 Cloudflare 提供。每次啟動都會更換，<strong>不保證可用</strong>。</small></span></label>
+<label class="option"><input type="radio" name="kind" value="named"{% if f.public_kind() == "named" %} checked{% endif %}><span>自己的 Cloudflare Tunnel<small>適合長期使用。網址固定不變，需要 Cloudflare 帳號與網域。</small></span></label>
+<label class="option"><input type="radio" name="kind" value="own"{% if f.public_kind() == "own" %} checked{% endif %}><span>自備網址<small>已經有反向代理或其他 tunnel 時使用。</small></span></label>
+</fieldset>
+<div class="for-named"><p>在 Cloudflare 建立 tunnel 後，新增一個 public hostname，service 填 <code>http://127.0.0.1:{{ f.o.public.port }}</code>（與下方的連接埠相同）。</p></div>
+<div class="for-own"><p>請自行把網址轉送到 <code>http://127.0.0.1:{{ f.o.public.port }}</code>（與下方的連接埠相同）。</p></div>
+<div class="for-named for-own">
+<label>公開網址<input type="url" name="url" inputmode="url" spellcheck="false" placeholder="https://bot.example.com" value="{{ f.public_url() }}"{% call macros::invalid(f.flash, "url") %}{% endcall %}></label>
+{% call macros::wrong(f.flash, "url") %}{% endcall %}
+</div>
+<div class="for-named">
+<label>Tunnel token<input type="password" name="token" autocomplete="off"{% if f.o.public.token_saved %} placeholder="••••••••（已儲存，留空則不變更）"{% endif %}{% call macros::invalid(f.flash, "token") %}{% endcall %}></label>
+{% call macros::wrong(f.flash, "token") %}{% endcall %}
+</div>
+<label>本機連接埠<input type="number" name="port" min="0" max="65535" required value="{{ f.public_port() }}"{% call macros::invalid(f.flash, "port") %}{% endcall %}></label>
+{% call macros::wrong(f.flash, "port") %}{% endcall %}
 <button>儲存並連線</button>
-</form></details>
-
-<details name="public"{% if f.has_kind("own") %} open{% endif %}><summary>自備網址</summary>
-<p>已經有反向代理或其他 tunnel 時使用。請自行把網址轉送到 <code>http://127.0.0.1:{{ f.o.public.port }}</code>。</p>
-<form method="post" action="public">
-<input type="hidden" name="kind" value="own">
-<label>公開網址<input type="url" name="url" placeholder="https://bot.example.com" required value="{% if f.has_kind("own") %}{{ f.o.public.url }}{% endif %}"></label>
-<label>本機連接埠<input type="number" name="port" min="0" max="65535" required value="{{ f.o.public.port }}"></label>
-<button>儲存並連線</button>
-</form></details>
+</form>
 <p class="muted">訊息內容會經過 LINE；使用 Cloudflare 時也會經過 Cloudflare。更換連接埠時會暫時收不到訊息，執行中的工作會繼續。</p>

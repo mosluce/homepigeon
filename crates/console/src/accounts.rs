@@ -18,24 +18,43 @@ use serde::Deserialize;
 
 use crate::{
     Shared,
-    actions::{Consent, finish},
+    actions::{Consent, Typed, finish, has_result},
     auth::SessionId,
-    pages::{Console, Failed, Forms, Session, encode, kind_name, show, take_flash},
-    parts::{Part, account_parts, same_dir_warning, webhook_part},
+    pages::{Console, Failed, Forms, Session, kind_name, show, take_flash},
+    parts::{Part, Value, account_link, account_parts, same_dir_warning, webhook_part},
 };
 
 /// One account in the forms.
 pub struct AccountForm<'a> {
+    pub o: &'a Overview,
     pub line: &'a LineOverview,
 }
 
 impl AccountForm<'_> {
     pub fn parts(&self) -> Vec<Part> {
-        account_parts(self.line)
+        account_parts(self.o, self.line)
+    }
+
+    /// What a setting is now, in one line.
+    pub fn value(&self, item: &str) -> Value {
+        let line = self.line;
+        let fine = match (item, &line.agent) {
+            ("answer", Some(agent)) => {
+                format!("「{}」，在 {}", agent.name, agent.working_dir.display())
+            }
+            ("webhook", _) => "LINE 可以把訊息送到這台電腦".into(),
+            ("line", _) => format!(
+                "已連結「{}」（{}）",
+                line.account.name, line.account.basic_id
+            ),
+            ("pairing", _) => "已配對一個 LINE 帳號".into(),
+            _ => String::new(),
+        };
+        Value::new(&self.parts(), item, fine)
     }
 
     pub fn webhook(&self) -> Part {
-        webhook_part(self.line)
+        webhook_part(self.o, self.line)
     }
 
     /// The webhook of another service that is still set at LINE.
@@ -133,6 +152,8 @@ pub fn quoted(names: &[String]) -> String {
 #[template(path = "account.html")]
 struct AccountPage {
     f: Forms,
+    /// The setting that is unfolded.
+    open: String,
 }
 
 #[derive(Template)]
@@ -163,6 +184,8 @@ struct RemovePage {
 pub struct Which {
     #[serde(default)]
     pub id: String,
+    #[serde(default)]
+    pub open: String,
 }
 
 pub async fn page(
@@ -178,6 +201,7 @@ pub async fn page(
     }
     let flash = take_flash(&shared, &session, &headers);
     Ok(show(&AccountPage {
+        open: which.open,
         f: Forms {
             choices: agent_choices(&shared, &o, Some(&id), "").await?,
             account: Some(id),
@@ -208,25 +232,29 @@ pub async fn add(
     }))
 }
 
-/// Goes back to the setup if that is about this account, or else to its page.
+/// Goes back to the setup if that is about this account, or else to the same
+/// setting.
 async fn finish_account(
     shared: &Shared,
     session: &SessionId,
+    item: &'static str,
     result: Result<impl Into<String>, Refused>,
     id: &ChannelId,
 ) -> Response {
+    let result = result.map(Into::into);
     let page = match shared.engine.overview().await {
         Ok(o) if o.account(id).is_some() => {
-            let in_setup = o.setup_account().is_some_and(|l| l.account.channel == *id);
-            if o.next_step().is_some() && in_setup {
+            let is_first = o.setup_account().is_some_and(|l| l.account.channel == *id);
+            if o.in_setup() && is_first {
                 "setup".into()
             } else {
-                format!("account?id={}", encode(id.as_str()))
+                // The form is not needed any more once it did all there is to do.
+                account_link(&o, id.as_str(), item, !has_result(&result))
             }
         }
         _ => "settings".to_string(),
     };
-    finish(shared, session, result, String::new(), &page)
+    finish(shared, session, item, result, Typed::default(), &page)
 }
 
 #[derive(Deserialize)]
@@ -253,7 +281,7 @@ pub async fn line(
         let id = ChannelId::new(form.account);
         let result = engine.update_line(&id, secret, token).await;
         let result = result.map(|()| "已更新憑證。");
-        return finish_account(&shared, &session, result, &id).await;
+        return finish_account(&shared, &session, "line", result, &id).await;
     }
     match engine
         .add_line(secret, token, form.agent.parse().ok())
@@ -261,14 +289,31 @@ pub async fn line(
     {
         Ok(account) => {
             let text = format!("已連結官方帳號「{}」。", account.name);
-            finish_account(&shared, &session, Ok(text), &account.channel).await
+            // The next thing to do.
+            let result = Ok::<_, Refused>(text);
+            finish_linked(&shared, &session, result, &account.channel).await
         }
         Err(error) => {
             let first = engine.overview().await.is_ok_and(|o| o.accounts.is_empty());
             let page = if first { "setup" } else { "add-account" };
-            finish(&shared, &session, Err::<&str, _>(error), form.agent, page)
+            let result = Err::<&str, _>(error);
+            finish(&shared, &session, "line", result, form.agent.into(), page)
         }
     }
+}
+
+/// A new account has to be paired, so that is unfolded.
+async fn finish_linked(
+    shared: &Shared,
+    session: &SessionId,
+    result: Result<String, Refused>,
+    id: &ChannelId,
+) -> Response {
+    let page = match shared.engine.overview().await {
+        Ok(o) if !o.in_setup() => account_link(&o, id.as_str(), "pairing", true),
+        _ => "setup".into(),
+    };
+    finish(shared, session, "", result, Typed::default(), &page)
 }
 
 #[derive(Deserialize)]
@@ -301,7 +346,7 @@ pub async fn answer(
         Ok(Choice::Gone) => Err(Refused::Invalid("這個 agent 已經不存在。".into())),
         Err(error) => Err(error),
     };
-    finish_account(&shared, &session, result, &id).await
+    finish_account(&shared, &session, "answer", result, &id).await
 }
 
 /// Before runs are stopped to let another agent answer.
@@ -354,7 +399,14 @@ pub async fn remove(
     }
     let result = shared.engine.remove_line(&id).await;
     let result = result.map(|()| "已移除官方帳號，過去的紀錄仍然保留。");
-    finish(&shared, &session, result, String::new(), "settings")
+    finish(
+        &shared,
+        &session,
+        "accounts",
+        result,
+        Typed::default(),
+        "settings#accounts",
+    )
 }
 
 #[derive(Deserialize)]
@@ -372,7 +424,7 @@ pub async fn replace_webhook(
     let id = ChannelId::new(form.account);
     let result = shared.engine.replace_webhook(&id, form.current).await;
     let result = result.map(|()| "會改為使用這台電腦的網址。");
-    finish_account(&shared, &session, result, &id).await
+    finish_account(&shared, &session, "webhook", result, &id).await
 }
 
 #[derive(Deserialize)]
@@ -396,7 +448,7 @@ pub async fn pairing(
         let replace = form.confirmed.is_some();
         shared.engine.start_pairing(&id, replace).await
     };
-    finish_account(&shared, &session, result.map(|()| ""), &id).await
+    finish_account(&shared, &session, "pairing", result.map(|()| ""), &id).await
 }
 
 pub async fn unpair(
@@ -410,7 +462,7 @@ pub async fn unpair(
         Err(error) => Err(error),
     };
     let result = result.map(|()| "已解除配對，並停止對方的工作。");
-    finish_account(&shared, &session, result, &id).await
+    finish_account(&shared, &session, "pairing", result, &id).await
 }
 
 #[derive(Deserialize)]
@@ -429,5 +481,5 @@ pub async fn push(
     let push = Push::from_setting(Some(&form.push));
     let result = shared.engine.set_push(&id, push).await;
     let result = result.map(|()| "已儲存通知設定。");
-    finish_account(&shared, &session, result, &id).await
+    finish_account(&shared, &session, "push", result, &id).await
 }

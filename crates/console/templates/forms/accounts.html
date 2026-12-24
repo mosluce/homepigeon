@@ -1,7 +1,0 @@
-{% if f.o.accounts.is_empty() %}<p>還沒有連結官方帳號。<a href="setup">繼續設定</a></p>
-{% else %}<p>每個官方帳號由一個 agent 回覆，不同帳號的工作會同時執行。</p>
-<div id="accounts-live" data-live><ul class="parts">{% for account in f.accounts() %}
-{% let part = account.summary() %}<li class="{{ part.level }}"><span class="level">{% call macros::level(part.level) %}{% endcall %}</span>
-<strong>{{ account.name }}</strong>　{{ part.text }}　<a href="account?id={{ account.id|urlencode }}">設定</a><br><span class="muted">{{ account.basic_id }}</span></li>{% endfor %}
-</ul></div>
-<p><a class="button" href="add-account">新增官方帳號</a></p>{% endif %}

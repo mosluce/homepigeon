@@ -25,7 +25,7 @@ use homepigeon_store::{
 use tokio::{sync::watch, task::JoinSet, time::sleep};
 use tokio_util::sync::CancellationToken;
 
-use crate::{Engine, PAIRED_NOTICE, RETRY, Refused, agents, blocking, lock};
+use crate::{Engine, Field, PAIRED_NOTICE, RETRY, Refused, agents, blocking, lock};
 
 const CRASHED: &str = "執行時發生內部錯誤，會自動重試。";
 
@@ -244,13 +244,15 @@ impl Engine {
         let (channel_secret, access_token) = (trimmed(channel_secret), trimmed(access_token));
         let secret = channel_secret.expose();
         if secret.len() != 32 || !secret.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(Refused::invalid(
+            return Err(Refused::field(
+                Field::ChannelSecret,
                 "Channel secret 應為 32 個英數字元，請重新複製。",
             ));
         }
         let token = access_token.expose();
         if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err(Refused::invalid(
+            return Err(Refused::field(
+                Field::AccessToken,
                 "Channel access token 的格式不正確，請重新複製。",
             ));
         }
@@ -260,7 +262,12 @@ impl Engine {
         }
         .map_err(|error| {
             Refused::invalid(match error {
-                ApiError::InvalidToken => "LINE 不接受這個 channel access token，沒有儲存。",
+                ApiError::InvalidToken => {
+                    return Refused::field(
+                        Field::AccessToken,
+                        "LINE 不接受這個 channel access token，沒有儲存。",
+                    );
+                }
                 ApiError::Unreachable | ApiError::NoAnswer => {
                     "連不上 LINE，沒有儲存。請檢查網路後再試一次。"
                 }

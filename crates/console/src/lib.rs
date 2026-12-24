@@ -95,6 +95,7 @@ fn router(shared: Arc<Shared>, shutdown: CancellationToken) -> Router {
         .route("/account", get(accounts::page))
         .route("/add-account", get(accounts::add))
         .route("/rich-menu", get(rich_menu::page).post(rich_menu::change))
+        .route("/rich-menu-row", get(rich_menu::row))
         .route("/style.css", get(async move || (css, STYLE)))
         .route("/live.js", get(async move || (js, SCRIPT)))
         .route("/login", get(auth::login))

@@ -1,7 +1,8 @@
-//! The page for the menu with the commands in the LINE chat.
+//! The menu with the commands in the LINE chat.
 //!
-//! A page of its own, because it asks LINE each time. It must not have parts
-//! marked with `data-live`, which are loaded again every few seconds.
+//! It asks LINE each time. So the settings load their row once, after the rest,
+//! and nothing here is marked with `data-live`, which is loaded again every few
+//! seconds. The page has the same for when there is no script.
 
 use std::sync::Arc;
 
@@ -19,21 +20,57 @@ use serde::Deserialize;
 use crate::{
     Shared,
     accounts::Which,
-    actions::finish,
+    actions::{Typed, finish},
     auth::{Flash, SessionId},
     pages::{Failed, encode, show, take_flash},
+    parts::account_link,
 };
 
 #[derive(Template)]
 #[template(path = "rich_menu.html")]
 struct RichMenuPage {
     flash: Flash,
+    /// Where the other settings of the account are.
+    back: String,
     /// The official account.
     id: String,
     name: String,
     menu: Option<MenuState>,
     /// Why the menu is not known.
     problem: String,
+}
+
+#[derive(Template)]
+#[template(path = "rich_menu_row.html")]
+struct RichMenuRow {
+    id: String,
+    menu: Option<MenuState>,
+    problem: String,
+}
+
+async fn ask(shared: &Shared, id: &ChannelId) -> Result<(Option<MenuState>, String), Failed> {
+    match shared.engine.rich_menu(id).await {
+        Ok(menu) => Ok((Some(menu), String::new())),
+        Err(error @ Refused::Store(_)) => Err(error.into()),
+        Err(error) => Ok((None, error.to_string())),
+    }
+}
+
+/// Only the row in the settings of an account.
+pub async fn row(
+    State(shared): State<Arc<Shared>>,
+    Query(which): Query<Which>,
+) -> Result<Response, Failed> {
+    let id = ChannelId::new(which.id);
+    if shared.engine.overview().await?.account(&id).is_none() {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    let (menu, problem) = ask(&shared, &id).await?;
+    Ok(show(&RichMenuRow {
+        id: id.as_str().into(),
+        menu,
+        problem,
+    }))
 }
 
 pub async fn page(
@@ -47,13 +84,10 @@ pub async fn page(
     let Some(line) = o.account(&id) else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
-    let (menu, problem) = match shared.engine.rich_menu(&id).await {
-        Ok(menu) => (Some(menu), String::new()),
-        Err(error @ Refused::Store(_)) => return Err(error.into()),
-        Err(error) => (None, error.to_string()),
-    };
+    let (menu, problem) = ask(&shared, &id).await?;
     Ok(show(&RichMenuPage {
         flash: take_flash(&shared, &session, &headers),
+        back: account_link(&o, line.id(), "rich-menu", false),
         id: line.id().into(),
         name: line.account.name.clone(),
         menu,
@@ -71,6 +105,9 @@ pub struct RichMenuForm {
     replace: String,
     #[serde(default)]
     confirmed: Option<String>,
+    /// Where it was sent from.
+    #[serde(default)]
+    from: String,
 }
 
 pub async fn change(
@@ -81,21 +118,22 @@ pub async fn change(
     let id = ChannelId::new(form.account);
     let result = if form.action == "remove" {
         let removed = shared.engine.remove_rich_menu(&id).await;
-        removed.map(|()| "已移除選單。重新開啟聊天室後就不會再看到。")
+        removed.map(|()| "已關閉圖文選單。重新開啟聊天室後就不會再看到。")
     } else {
         let replace = form.confirmed.is_some().then_some(form.replace.as_str());
         let installed = shared.engine.install_rich_menu(&id, replace).await;
-        installed.map(|()| "選單已啟用。請在手機重新開啟聊天室，可能要等一分鐘才會看到。")
+        installed.map(|()| "圖文選單已啟用。請在手機重新開啟聊天室，可能要等一分鐘才會看到。")
     };
-    let page = if shared
-        .engine
-        .overview()
-        .await
-        .is_ok_and(|o| o.account(&id).is_some())
-    {
-        format!("rich-menu?id={}", encode(id.as_str()))
-    } else {
-        "settings".into()
+    let page = match shared.engine.overview().await {
+        Ok(o) if o.account(&id).is_some() => {
+            if form.from == "settings" {
+                account_link(&o, id.as_str(), "rich-menu", false)
+            } else {
+                format!("rich-menu?id={}", encode(id.as_str()))
+            }
+        }
+        _ => "settings".into(),
     };
-    finish(&shared, &session, result, String::new(), &page)
+    let typed = Typed::default();
+    finish(&shared, &session, "rich-menu", result, typed, &page)
 }

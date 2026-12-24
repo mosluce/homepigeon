@@ -4,21 +4,64 @@
 {% block nav %}{% call macros::nav("settings") %}{% endcall %}{% endblock %}
 {% block content %}
 <h1>設定</h1>
-{% call macros::flash(f.flash) %}{% endcall %}
-<section><h2>平台</h2>{% include "forms/platforms.html" %}</section>
-<section><h2>Agent</h2>{% include "forms/agents.html" %}</section>
-<section><h2>LINE 官方帳號</h2>{% include "forms/accounts.html" %}</section>
-<section><h2>公開網址</h2>{% include "forms/public.html" %}</section>
-<section><h2>自動啟動</h2>
-<p>開啟後，每次<strong>登入這台電腦</strong>時會在背景啟動 homepigeon。開機後還沒登入時不會執行。</p>
-{% if !autostart_problem.is_empty() %}<p class="flash bad" role="status">{{ autostart_problem }}</p>{% endif %}
-{% match autostart %}{% when AutostartState::On %}<p>目前：<strong>已開啟</strong></p>
-{% when AutostartState::Off %}<p>目前：<strong>已關閉</strong></p>
-{% when AutostartState::Other %}<p>目前：<strong>會啟動另一份 homepigeon</strong>，或使用不同的資料目錄。可以改為啟動現在這一份。</p>{% endmatch %}
-<form method="post" action="autostart"><div class="row">
-{% if autostart != AutostartState::On %}<button name="autostart" value="on">{% if autostart == AutostartState::Other %}改用這一份{% else %}開啟自動啟動{% endif %}</button>{% endif %}
-{% if autostart != AutostartState::Off %}<button class="plain" name="autostart" value="off">關閉自動啟動</button>{% endif %}
-</div></form>
-<p class="muted">啟動的程式：<code>{{ program }}</code>。移動檔案後需要重新開啟。如果在系統的登入項目裡停用了它，這裡仍會顯示已開啟。</p>
-</section>
+{% if f.flash.item.is_empty() %}{% call macros::flash(f.flash) %}{% endcall %}{% endif %}
+
+<h2>一般</h2>
+<div class="items card">
+<div class="item" id="public">
+<details{% if open == "public" %} open{% endif %}><summary>{% let now = f.public_value() %}<span class="what"><strong>公開網址</strong><small id="public-now" data-live><span class="{{ now.0 }}">{{ now.1 }}</span></small></span><span class="change" aria-hidden="true">變更</span></summary>
+<div class="body">{% if open == "public" %}{% call macros::result(f.flash, "public") %}{% endcall %}{% endif %}
+{% include "forms/public.html" %}</div></details>
+{% if open != "public" %}{% call macros::result(f.flash, "public") %}{% endcall %}{% endif %}
+</div>
+<div class="item" id="autostart">
+{% if !autostart_problem.is_empty() %}
+<div class="line"><span class="what"><strong>自動啟動</strong><small><span class="bad">無法取得狀態：{{ autostart_problem }}</span></small></span></div>
+<form class="row" method="post" action="autostart"><button class="plain" name="autostart" value="on">開啟自動啟動</button><button class="plain" name="autostart" value="off">關閉自動啟動</button></form>
+{% else if autostart == AutostartState::Other %}
+<div class="line"><span class="what"><strong>自動啟動</strong><small><span class="todo">會啟動另一份 homepigeon，或使用不同的資料目錄</span></small></span></div>
+<form class="row" method="post" action="autostart"><button name="autostart" value="on">改用這一份</button><button class="plain" name="autostart" value="off">關閉自動啟動</button></form>
+{% else %}
+<div class="line"><span class="what"><strong id="autostart-name">自動啟動</strong><small>每次登入這台電腦時，在背景啟動 homepigeon。開機後還沒登入時不會執行。</small></span>
+<form method="post" action="autostart">{% if autostart == AutostartState::On %}<button class="switch" role="switch" aria-checked="true" aria-labelledby="autostart-name" name="autostart" value="off"></button>{% else %}<button class="switch" role="switch" aria-checked="false" aria-labelledby="autostart-name" name="autostart" value="on"></button>{% endif %}</form></div>
+{% endif %}
+{% call macros::result(f.flash, "autostart") %}{% endcall %}
+{% if autostart_problem.is_empty() && autostart != AutostartState::Off %}<p class="muted">啟動的程式：<code>{{ program }}</code>。移動檔案後需要重新開啟。如果在系統的登入項目裡停用了它，這裡仍會顯示已開啟。</p>{% endif %}
+</div>
+</div>
+
+<h2>Agents</h2>
+<div class="items card" id="agents">
+{% call macros::result(f.flash, "agents") %}{% endcall %}
+{% for agent in f.o.agents %}
+<div class="item"><div class="line"><span class="what"><strong>{{ agent.name }}</strong><small>{{ f.kind_name(agent) }}{% let answers = f.answers(agent) %}{% if !answers.is_empty() %}，正在回覆{{ answers }}{% endif %}<br><code>{{ agent.working_dir.display() }}</code></small></span><a href="agent?agent={{ agent.id }}">修改</a></div></div>
+{% endfor %}
+<div class="item"><div class="line">{% if f.o.agents.is_empty() %}<span class="what">還沒有 agent。</span><a href="setup">繼續設定</a>{% else %}<span class="what"><small>每個 agent 有自己的名稱、平台與工作目錄。</small></span><a class="button plain" href="agent">新增 agent</a>{% endif %}</div></div>
+</div>
+
+<h2>平台</h2>
+<div class="items card">
+{% for p in f.platforms() %}
+<div class="item" id="{{ p.kind() }}">
+<details{% if open == p.kind() %} open{% endif %}><summary>{% let now = p.value() %}<span class="what"><strong>{{ p.name() }}</strong><small id="{{ p.kind() }}-now" data-live><span class="{{ now.0 }}">{{ now.1 }}</span></small></span><span class="change" aria-hidden="true">{% if p.p.used %}查看{% else %}加入{% endif %}</span></summary>
+<div class="body">{% if open == p.kind() %}{% call macros::result(f.flash, p.kind()) %}{% endcall %}{% endif %}
+<p>Agent 使用的程式。同一個平台只有一份登入，由使用它的 agent 共用。</p>
+<div id="platform-{{ p.kind() }}-live" data-live><ul class="parts"{% if p.is_checking() %} data-busy{% endif %}>{% for part in p.parts() %}{% call macros::part(part) %}{% endcall %}{% endfor %}</ul>
+{% include "forms/agent_help.html" %}</div>
+<form method="post" action="platform"><button class="plain" name="kind" value="{{ p.kind() }}">{% if p.p.used %}重新檢查{% else %}加入{% endif %} {{ p.name() }}</button></form>
+{% if p.p.used %}{% include "forms/program.html" %}{% endif %}</div></details>
+{% if open != p.kind() %}{% call macros::result(f.flash, p.kind()) %}{% endcall %}{% endif %}
+</div>
+{% endfor %}
+</div>
+
+<h2>LINE</h2>
+<div class="items card" id="accounts">
+{% call macros::result(f.flash, "accounts") %}{% endcall %}
+{% if let Some(a) = f.account() %}{% include "account_items.html" %}
+{% else %}{% for account in f.accounts() %}{% let part = account.summary() %}
+<div class="item"><div class="line"><span class="what"><strong>{{ account.name }}</strong><small id="account-{{ account.id }}-now" data-live>{{ account.basic_id }}，由「{{ account.agent }}」回覆<br><span class="{{ part.level }}">{{ part.text }}</span></small></span><a href="account?id={{ account.id|urlencode }}">設定</a></div></div>
+{% endfor %}{% endif %}
+<div class="item"><div class="line">{% if f.o.accounts.is_empty() %}<span class="what">還沒有連結官方帳號。</span><a href="setup">繼續設定</a>{% else %}<span class="what"><small>可以連結多個官方帳號，各由一個 agent 回覆，工作會同時執行。</small></span><a class="button plain" href="add-account">新增官方帳號</a>{% endif %}</div></div>
+</div>
 {% endblock %}

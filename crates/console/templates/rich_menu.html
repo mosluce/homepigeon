@@ -1,9 +1,10 @@
 {% extends "base.html" %}
 {% import "macros.html" as macros %}
-{% block title %}聊天室選單{% endblock %}
-{% block nav %}{% call macros::nav("") %}{% endcall %}{% endblock %}
+{% block title %}圖文選單{% endblock %}
+{% block nav %}{% call macros::nav("settings") %}{% endcall %}{% endblock %}
 {% block content %}
-<h1>「{{ name }}」的聊天室選單</h1>
+{% let row = false %}
+<h1>「{{ name }}」的圖文選單</h1>
 {% call macros::flash(flash) %}{% endcall %}
 <p>在官方帳號的聊天室下方顯示三個按鈕，效果和打字的指令相同。打字的指令仍然可以使用。</p>
 <ul>
@@ -11,41 +12,7 @@
 <li><strong>停止</strong>：<code>/stop</code></li>
 <li><strong>狀態</strong>：<code>/status</code></li>
 </ul>
-<p class="muted">開啟這個官方帳號聊天室的人都看得到選單，但只有配對的帳號按了才有作用。LINE 電腦版不會顯示選單。</p>
-{% if let Some(menu) = menu %}
-<section><h2>目前的選單</h2>
-{% match menu.shown %}
-{% when Shown::Ours { outdated } %}
-{% if *outdated %}<p>正在使用 homepigeon 的<strong>舊版選單</strong>。</p>
-<form method="post" action="rich-menu"><input type="hidden" name="account" value="{{ id }}"><button name="action" value="install">更新選單</button></form>
-{% else %}<p>正在使用 homepigeon 的選單。</p>
-<p class="muted">如果在手機上看不到，請重新開啟聊天室。其他服務為個別使用者設定的選單會優先顯示，homepigeon 不會變更它們。</p>{% endif %}
-{% when _ %}
-{% match menu.shown %}
-{% when Shown::Foreign { id, name } %}
-<div class="warning"><p><strong>官方帳號正在使用其他服務建立的選單{% if !name.is_empty() %}「{{ name }}」{% endif %}</strong></p>
-<p class="muted"><code>{{ id }}</code></p>
-<p>啟用後，所有人看到的會改成 homepigeon 的選單。原本的選單不會被刪除，在這裡移除 homepigeon 的選單時會換回來。</p></div>
-{% when Shown::OtherTool %}
-<div class="warning"><p><strong>官方帳號正在使用其他工具建立的選單</strong>，例如 LINE Official Account Manager。LINE 沒有提供它的名稱。</p>
-<p>啟用後，所有人看到的會改成 homepigeon 的選單。原本的選單不會被刪除，但 homepigeon 無法替你換回來；移除 homepigeon 的選單後如果沒有自動出現，請到原本的工具重新設定。</p></div>
-{% when _ %}
-<p>查不到使用中的選單。</p>
-<div class="warning"><p><strong>請先確認沒有用 LINE Official Account Manager 建立選單。</strong>LINE 不讓 homepigeon 查詢那裡的選單。如果有，啟用後所有人看到的會改成 homepigeon 的選單；原本的不會被刪除，依 LINE 的顯示順序，移除 homepigeon 的選單後會再出現。</p></div>
-{% endmatch %}
-<form method="post" action="rich-menu"><input type="hidden" name="account" value="{{ id }}">
-{% if let Some(foreign) = menu.shown.foreign() %}<input type="hidden" name="replace" value="{{ foreign }}">
-<label class="check"><input type="checkbox" name="confirmed" value="yes" required>我同意改用 homepigeon 的選單</label>{% endif %}
-<button name="action" value="install">啟用選單</button></form>
-{% endmatch %}
-{% if menu.created %}
-<form method="post" action="rich-menu"><input type="hidden" name="account" value="{{ id }}"><button class="danger" name="action" value="remove">移除 homepigeon 的選單</button></form>
-<p class="muted">移除這個官方帳號或 homepigeon 之前，請先在這裡移除選單，否則它會留在官方帳號上。</p>
-{% endif %}
-</section>
-{% else %}
-<p class="flash bad" role="status">{{ problem }}</p>
-<p>這不影響收發訊息。<a href="rich-menu?id={{ id|urlencode }}">再試一次</a></p>
-{% endif %}
-<p><a href="account?id={{ id|urlencode }}">回到官方帳號</a></p>
+<p class="muted">開啟這個官方帳號聊天室的人都看得到圖文選單，但只有配對的帳號按了才有作用。LINE 電腦版不會顯示。其他服務為個別使用者設定的選單會優先顯示，homepigeon 不會變更它們。</p>
+<div class="card">{% include "menu_state.html" %}</div>
+<p><a href="{{ back }}">回到設定</a></p>
 {% endblock %}

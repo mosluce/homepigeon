@@ -61,11 +61,23 @@ const PAIRED_NOTICE: &str = "配對完成。現在可以直接傳送訊息，由
 /// Before trying again what failed.
 const RETRY: Duration = Duration::from_secs(10);
 
+/// What the owner has to fill in differently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    ChannelSecret,
+    AccessToken,
+    Url,
+    TunnelToken,
+    Port,
+}
+
 /// Why a change was not made. The text is for the owner.
 #[derive(Debug, thiserror::Error)]
 pub enum Refused {
     #[error("{0}")]
     Invalid(String),
+    #[error("{1}")]
+    Field(Field, String),
     /// Secrets can only be kept in a plain file, which needs the owner's
     /// consent through [`Engine::allow_secrets_file`].
     #[error("這台電腦沒有可用的金鑰服務，需要你先決定如何保存憑證。")]
@@ -77,6 +89,10 @@ pub enum Refused {
 impl Refused {
     fn invalid(text: impl Into<String>) -> Self {
         Self::Invalid(text.into())
+    }
+
+    fn field(field: Field, text: impl Into<String>) -> Self {
+        Self::Field(field, text.into())
     }
 }
 

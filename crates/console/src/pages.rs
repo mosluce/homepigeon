@@ -13,10 +13,10 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
 };
 use homepigeon_broker::{show_input, summary, visible};
-use homepigeon_core::{agent::AgentError, tunnel::TunnelStatus};
+use homepigeon_core::agent::AgentError;
 use homepigeon_engine::{
     AgentKind, AgentState, AutostartState, ChannelId, DirReport, Download, Engine, Finding,
-    Folders, Item, Overview, Platform, PublicState, Refused, Step, Which,
+    Folders, Item, Overview, Platform, PublicKind, PublicState, Refused, Step, Which,
 };
 use homepigeon_store::{AgentProfile, ApprovalState, RunDetails, RunRecord, RunState};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -27,8 +27,9 @@ use crate::{
     accounts::{AccountForm, AgentChoice, agent_choices, answers},
     auth::{Flash, SessionId, is_live},
     parts::{
-        AccountView, AppState, Part, account_views, app_state, environment_parts, is_ready,
-        platform_parts, public_parts, shared_parts,
+        AccountView, AppState, Headline, Part, Route, Value, account_views, app_state,
+        environment_parts, headline, is_ready, platform_parts, public_name, public_part, routes,
+        shared_parts,
     },
 };
 
@@ -50,8 +51,7 @@ pub struct Forms {
 /// One of the agent programs, and what to do to use it.
 struct PlatformForm {
     p: Platform,
-    /// A path that did not work.
-    typed: Option<String>,
+    flash: Flash,
 }
 
 impl PlatformForm {
@@ -68,8 +68,20 @@ impl PlatformForm {
     }
 
     fn program(&self) -> &str {
-        let program = self.typed.as_ref().or(self.p.program.as_ref());
-        program.map_or("", String::as_str)
+        let current = self.p.program.as_deref().unwrap_or_default();
+        self.flash.typed(self.kind()).unwrap_or(current)
+    }
+
+    /// Whether the path that was typed is wrong.
+    fn is_wrong(&self) -> bool {
+        self.flash.item == self.kind() && self.flash.wrong("program").is_some()
+    }
+
+    fn value(&self) -> Value {
+        if !self.p.used {
+            return Value("off", "未使用".into());
+        }
+        Value::new(&self.parts(), self.kind(), "已登入")
     }
 
     fn is_checking(&self) -> bool {
@@ -112,10 +124,9 @@ pub fn kind_name(kind: &str) -> &str {
 
 impl Forms {
     fn platform_form(&self, p: &Platform) -> PlatformForm {
-        let about = self.flash.about == p.kind.as_str();
         PlatformForm {
             p: p.clone(),
-            typed: about.then(|| self.flash.input.clone()),
+            flash: self.flash.clone(),
         }
     }
 
@@ -140,7 +151,7 @@ impl Forms {
 
     pub fn account(&self) -> Option<AccountForm<'_>> {
         let line = self.o.account(self.account.as_ref()?)?;
-        Some(AccountForm { line })
+        Some(AccountForm { o: &self.o, line })
     }
 
     fn kind_name<'a>(&self, agent: &'a AgentProfile) -> &'a str {
@@ -196,8 +207,17 @@ impl Forms {
         })
     }
 
-    fn public(&self) -> Vec<Part> {
-        public_parts(&self.o)
+    fn public(&self) -> Part {
+        public_part(&self.o)
+    }
+
+    fn public_value(&self) -> Value {
+        let kind = public_name(self.o.public.kind);
+        let part = public_part(&self.o);
+        if part.level == "busy" {
+            return Value("busy", format!("{kind}，連線中"));
+        }
+        Value::new(&[part], "public", format!("{kind}，已連線"))
     }
 
     pub fn has_kind(&self, kind: &str) -> bool {
@@ -227,11 +247,26 @@ impl Forms {
         }
     }
 
-    /// Quick tunnels come without any promise, so offer the other ways.
-    fn quick_fails(&self) -> bool {
-        self.has_kind("quick")
-            && matches!(&self.o.public_state, PublicState::Running(tunnel)
-                if matches!(*tunnel.borrow(), TunnelStatus::Offline { .. }))
+    fn public_kind(&self) -> &str {
+        if self.flash.error && !self.flash.kind.is_empty() {
+            return &self.flash.kind;
+        }
+        self.o.public.kind.map_or("quick", PublicKind::as_str)
+    }
+
+    fn public_url(&self) -> &str {
+        self.flash.typed("public").unwrap_or(&self.o.public.url)
+    }
+
+    fn public_port(&self) -> String {
+        if self.flash.error && !self.flash.port.is_empty() {
+            return self.flash.port.clone();
+        }
+        self.o.public.port.to_string()
+    }
+
+    fn typed_dir(&self) -> &str {
+        self.flash.typed("working-dir").unwrap_or_default()
     }
 }
 
@@ -367,10 +402,23 @@ struct SetupPage {
     steps: Vec<(&'static str, &'static str)>,
 }
 
+impl SetupPage {
+    /// Whether the form with the wrong input is not on this page.
+    fn flash_on_top(&self) -> bool {
+        let item = match self.step {
+            "environment" => self.f.o.agent_kind.map_or("", AgentKind::as_str),
+            step => step,
+        };
+        self.f.flash.field.is_empty() || self.f.flash.item != item
+    }
+}
+
 #[derive(Template)]
 #[template(path = "status.html")]
 struct StatusPage {
     flash: Flash,
+    headline: Headline,
+    routes: Vec<Route>,
     parts: Vec<Part>,
     accounts: Vec<AccountView>,
     unfinished: bool,
@@ -400,6 +448,8 @@ struct RunPage {
 #[template(path = "settings.html")]
 struct SettingsPage {
     f: Forms,
+    /// The setting that is unfolded.
+    open: String,
     autostart: AutostartState,
     /// Why it is not known.
     autostart_problem: String,
@@ -536,7 +586,7 @@ pub fn take_flash(shared: &Shared, session: &SessionId, headers: &HeaderMap) -> 
 
 pub async fn home(State(shared): Console) -> Result<Redirect, Failed> {
     let overview = shared.engine.overview().await?;
-    Ok(Redirect::to(if overview.next_step().is_some() {
+    Ok(Redirect::to(if overview.in_setup() {
         "setup"
     } else {
         "status"
@@ -600,9 +650,11 @@ pub async fn status(
     let recent = shared.engine.runs(None, 5).await?;
     Ok(show(&StatusPage {
         flash: take_flash(&shared, &session, &headers),
+        headline: headline(&o),
+        routes: routes(&o),
         parts: shared_parts(&o),
         accounts: account_views(&o),
-        unfinished: o.next_step().is_some(),
+        unfinished: o.in_setup(),
         running: o.running.iter().map(RunView::new).collect(),
         approvals: o
             .approvals
@@ -671,22 +723,39 @@ pub async fn run(
     }))
 }
 
+#[derive(Deserialize)]
+pub struct Unfolded {
+    #[serde(default)]
+    open: String,
+}
+
 pub async fn settings(
     State(shared): Console,
     Extension(session): Session,
+    Query(unfolded): Query<Unfolded>,
     headers: HeaderMap,
 ) -> Result<Response, Failed> {
     shared.engine.watch_platforms();
     let o = shared.engine.overview().await?;
     let flash = take_flash(&shared, &session, &headers);
     let (autostart, program) = shared.engine.autostart().await;
+    // The settings of the only account are here, too.
+    let account = match &*o.accounts {
+        [line] => Some(line.account.channel.clone()),
+        _ => None,
+    };
+    let choices = match &account {
+        Some(id) => agent_choices(&shared, &o, Some(id), "").await?,
+        None => Vec::new(),
+    };
     Ok(show(&SettingsPage {
         f: Forms {
             o,
             flash,
-            account: None,
-            choices: Vec::new(),
+            account,
+            choices,
         },
+        open: unfolded.open,
         autostart_problem: autostart
             .as_ref()
             .map_or_else(|e| e.to_string(), |_| "".into()),

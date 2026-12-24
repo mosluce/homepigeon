@@ -3,16 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#e9f0f1">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#13201f">
 <title>{% block title %}{% endblock %} · homepigeon</title>
 <link rel="stylesheet" href="style.css">
 <script src="live.js" defer></script>
 </head>
 <body>
+<a class="skip" href="#main">跳到主要內容</a>
 <header>
-<strong>homepigeon</strong>
+<a class="brand" href="./"><svg viewBox="3 4 56 56" width="24" height="24" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M57 21.5 L50.6 18.2 C49.6 12.6 45.2 9 39.8 9 C33.4 9 29 13.6 28.2 19.6 C27.4 25 23.6 28.6 18.6 32.6 L4.4 45.2 C3 46.6 3.8 48.8 5.8 48.8 L18.4 47.6 C22 51.6 27 53.6 32.6 53.6 C44 53.6 51.4 45.4 51.4 34.6 C51.4 30.6 50.8 27.6 50.6 24.8 Z M43.2 15.4 a2.5 2.5 0 1 0 0.01 0 Z M17.5 43.4 C27 43.6 35.6 39.4 39.4 30.2 L42.6 31.6 C38.4 42.2 28.6 47.2 18 46.9 Z"/></svg><span translate="no">homepigeon</span></a>
 <nav aria-label="主選單">{% block nav %}{% endblock %}</nav>
 </header>
-<main data-step="{% block step %}{% endblock %}">
+<main id="main" data-step="{% block step %}{% endblock %}">
 <p class="flash bad" id="offline" role="status" hidden>homepigeon 沒有回應，可能已經結束。畫面不是最新狀態。</p>
 <p class="flash bad" id="signed-out" role="status" hidden>登入已失效。請從 homepigeon 的圖示重新開啟主控台。從終端機啟動時，請執行 <code>homepigeon open</code>。</p>
 {% block content %}{% endblock %}

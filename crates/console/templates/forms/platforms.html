@@ -1,8 +1,0 @@
-<p>Agent 使用的程式。同一個平台只有一份登入，由使用它的 agent 共用。</p>
-{% for p in f.platforms() %}
-<div id="platform-{{ p.kind() }}-live" data-live><ul class="parts"{% if p.is_checking() %} data-busy{% endif %}>{% for part in p.parts() %}{% call macros::part(part) %}{% endcall %}{% endfor %}</ul>
-{% include "forms/agent_help.html" %}</div>
-{% if p.p.used %}<form method="post" action="platform"><button class="plain" name="kind" value="{{ p.kind() }}">重新檢查 {{ p.name() }}</button></form>
-{% include "forms/program.html" %}
-{% else %}<form method="post" action="platform"><button class="plain" name="kind" value="{{ p.kind() }}">加入 {{ p.name() }}</button></form>
-{% endif %}{% endfor %}
