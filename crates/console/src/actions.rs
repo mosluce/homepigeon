@@ -82,7 +82,7 @@ pub async fn environment(
         shared.engine.confirm_environment().await
     } else {
         // The page shows how it goes.
-        shared.engine.check_environment_in_background();
+        shared.engine.repeat_environment_check();
         Ok(())
     };
     finish_setting(&shared, &session, result.map(|()| ""), String::new()).await

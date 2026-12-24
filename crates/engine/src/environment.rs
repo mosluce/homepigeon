@@ -58,18 +58,27 @@ impl Environment {
 }
 
 impl Engine {
-    /// Checks once, when the owner first looks at the results.
+    /// Checks once, when the owner first looks at the results. The agent was
+    /// checked at the start, and doing it again would take back its result.
     pub fn begin_environment_check(self: &Arc<Self>) {
         if !std::mem::replace(&mut lock(&self.environment).begun, true) {
-            self.check_environment_in_background();
+            let engine = self.clone();
+            tokio::spawn(async move { engine.check_environment().await });
         }
     }
 
-    pub fn check_environment_in_background(self: &Arc<Self>) {
+    pub fn repeat_environment_check(self: &Arc<Self>) {
+        // Right away, so that no page still shows what was before.
+        self.agent.state.send_replace(AgentState::Checking);
+        *lock(&self.environment) = Environment {
+            begun: true,
+            ..Environment::of(&self.approver)
+        };
         let engine = self.clone();
         tokio::spawn(async move {
-            if let Err(error) = engine.check_environment().await {
-                tracing::error!(%error, "the environment could not be checked");
+            let (agent, ()) = tokio::join!(engine.check_agent(), engine.check_environment());
+            if let Err(error) = agent {
+                tracing::error!(%error, "the agent could not be checked");
             }
         });
     }
@@ -79,14 +88,9 @@ impl Engine {
     }
 
     /// Changes nothing on the computer.
-    async fn check_environment(&self) -> Result<(), Refused> {
-        *lock(&self.environment) = Environment {
-            begun: true,
-            ..Environment::of(&self.approver)
-        };
+    async fn check_environment(&self) {
         let note = |write: &dyn Fn(&mut Environment)| write(&mut lock(&self.environment));
-        let (agent, (), (), (), ()) = tokio::join!(
-            self.check_agent(),
+        tokio::join!(
             async {
                 // Reads what is not there yet. The system may ask the owner.
                 let found = self
@@ -114,7 +118,6 @@ impl Engine {
                 note(&|e| e.cloudflared = Some(found));
             },
         );
-        agent
     }
 
     async fn check_port(&self) -> Finding {
