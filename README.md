@@ -2,7 +2,7 @@
 
 在自己的電腦上，用自己已登入的 AI agent CLI，從 LINE 等訊息通道與它對話。
 
-> 狀態：開發初期。已在 macOS 上以真實的 LINE 官方帳號完成對話與權限核准，尚未在其他平台實測，也還沒有公開的版本。規格見 [`openspec/changes/`](openspec/changes/)。
+> 狀態：開發初期。已在 macOS 上以真實的 LINE 官方帳號完成對話與權限核准，尚未在其他平台實測。目前的版本都是測試版本，見 [Releases](https://github.com/mosluce/homepigeon/releases) 與[變更紀錄](CHANGELOG.md)。規格見 [`openspec/changes/`](openspec/changes/)。
 
 - 技術棧：Rust，單一執行檔，支援 Windows、Linux、macOS
 - MVP：LINE 一對一聊天 + Claude Code 或 Codex + cloudflared tunnel
@@ -45,9 +45,9 @@ cargo deny check
 
 ### 發佈
 
-1. 更新 `Cargo.toml` 的 `version` 與 `Cargo.lock`，並提交。
+1. 更新 `Cargo.toml` 的 `version` 與 `Cargo.lock`，在 `CHANGELOG.md` 最上面加上這個版本的段落，並提交。沒有這個段落時 workflow 會失敗。
 2. 推送對應的 tag，例如 `v0.1.0`。`Release` workflow 會測試並建置五個 target，任一失敗就不會產生 release。
-3. 檢查產生的**草稿** release，再手動發佈。
+3. 檢查產生的**草稿** release（說明中已包含該版本的變更），再手動發佈。
 
 手動執行 `Release` workflow 可以在不建立 release 的情況下試建。
 

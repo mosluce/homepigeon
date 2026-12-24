@@ -1,5 +1,9 @@
 在自己的電腦上，用自己已登入的 Claude Code 或 Codex，從 LINE 與它對話。安裝與使用方式見 [docs/install.md](https://github.com/mosluce/homepigeon/blob/main/docs/install.md)。
 
+{{changes}}
+
+## 下載
+
 | 電腦 | 檔案 |
 |---|---|
 | Windows 10 以上（x64） | `windows-setup.exe` |
@@ -9,7 +13,7 @@
 
 這是測試版本，**沒有程式碼簽章**，第一次開啟時系統會警告。請先用 `SHA256SUMS` 核對下載的檔案。
 
-已知限制：
+## 已知限制
 
 - 只支援 LINE 一對一聊天的文字訊息
 - 電腦休眠或關機時收不到訊息
