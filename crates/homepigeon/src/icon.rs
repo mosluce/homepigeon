@@ -22,9 +22,6 @@ mod real {
 
     use crate::keeper::{Keeper, News, Request, View};
 
-    /// Black, for the system to colour, on macOS.
-    const TEMPLATE: bool = cfg!(target_os = "macos");
-
     enum Happened {
         News(News),
         Menu(MenuEvent),
@@ -61,12 +58,12 @@ mod real {
                 .with_id("homepigeon")
                 .with_menu(Box::new(menu))
                 .with_tooltip("homepigeon");
-            let icon = if TEMPLATE {
-                builder.with_icon_templated(normal.clone())
-            } else {
-                builder.with_icon(normal.clone())
-            }
-            .build()?;
+            // Black, for the system to colour.
+            #[cfg(target_os = "macos")]
+            let builder = builder.with_icon_templated(normal.clone());
+            #[cfg(windows)]
+            let builder = builder.with_icon(normal.clone());
+            let icon = builder.build()?;
             Ok(Self {
                 icon,
                 state,
@@ -84,11 +81,10 @@ mod real {
             };
             self.state.set_text(&view.text);
             let picture = Some(picture.clone());
-            let _ = if TEMPLATE {
-                self.icon.set_icon_templated(picture)
-            } else {
-                self.icon.set_icon(picture)
-            };
+            #[cfg(target_os = "macos")]
+            let _ = self.icon.set_icon_templated(picture);
+            #[cfg(windows)]
+            let _ = self.icon.set_icon(picture);
             let _ = self
                 .icon
                 .set_tooltip(Some(format!("homepigeon：{}", view.text)));
