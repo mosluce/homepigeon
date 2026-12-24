@@ -117,7 +117,8 @@ async fn a_quick_result_is_the_reply() {
 
 #[tokio::test]
 async fn a_slow_result_is_collected_with_the_button() {
-    let f = Fixture::with(quick(200)).await;
+    // Long enough for a slow machine to show the indicator before it is over.
+    let f = Fixture::with(quick(1000)).await;
     f.say("slow").await;
     f.sees(&["處理中"]).await;
     assert!(f.channel.sent().contains(&Sent::Busy {
