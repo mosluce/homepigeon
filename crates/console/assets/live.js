@@ -2,6 +2,27 @@
 const main = document.querySelector("main");
 const parts = () => [...document.querySelectorAll("[data-live]")];
 
+// The texts to change when nothing else is different, such as the time a run has taken.
+// It is null when something else changed, or what a button says or does.
+function newTexts(old, fresh) {
+  if (old.childNodes.length !== fresh.childNodes.length) return null;
+  const texts = [];
+  for (const [i, child] of old.childNodes.entries()) {
+    const other = fresh.childNodes[i];
+    if (child.nodeType === Node.TEXT_NODE && other.nodeType === Node.TEXT_NODE) {
+      if (child.data === other.data) continue;
+      if (child.parentElement.closest("form, button")) return null;
+      texts.push([child, other.data]);
+      continue;
+    }
+    if (!child.cloneNode(false).isEqualNode(other.cloneNode(false))) return null;
+    const inside = newTexts(child, other);
+    if (!inside) return null;
+    texts.push(...inside);
+  }
+  return texts;
+}
+
 async function update() {
   if (document.hidden || parts().length === 0) return;
   const response = await fetch(location.href, { headers: { "X-Live": "1" }, redirect: "manual" });
@@ -22,6 +43,12 @@ async function update() {
     // Do not take away what the owner is typing or has selected.
     if (part.contains(document.activeElement) && document.activeElement.matches("input")) continue;
     if (part.contains(getSelection().anchorNode) && !getSelection().isCollapsed) continue;
+    // The buttons stay as they are, so they do not flicker and can be clicked at any time.
+    const texts = newTexts(part, fresh);
+    if (texts) {
+      for (const [node, text] of texts) node.data = text;
+      continue;
+    }
     part.innerHTML = fresh.innerHTML;
     // A click meant for what was here before must not allow something else.
     if (part.querySelector("button")) {
