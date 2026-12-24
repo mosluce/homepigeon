@@ -2,6 +2,7 @@
 //! settings say, and changes those settings for the local console.
 
 mod agent;
+mod folders;
 mod overview;
 mod public;
 mod service;
@@ -28,6 +29,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::CurrentAgent;
 pub use crate::{
     agent::AgentState,
+    folders::{Folder, Folders},
     overview::{Overview, Step},
     public::{Download, PublicKind, PublicSettings, PublicState},
     service::LineState,

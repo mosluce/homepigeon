@@ -11,6 +11,7 @@ use axum::{
 use homepigeon_broker::Push;
 use homepigeon_core::{agent::ApprovalId, sensitive::Sensitive};
 use homepigeon_engine::{PublicKind, Refused};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 
 use crate::{
@@ -111,6 +112,27 @@ pub async fn working_dir(
     };
     let result = result.map(|()| "已設定工作目錄。");
     finish_setting(&shared, &session, result, form.path).await
+}
+
+#[derive(Deserialize)]
+pub struct NewFolderForm {
+    parent: String,
+    name: String,
+}
+
+pub async fn new_folder(
+    State(shared): Console,
+    Extension(session): Session,
+    Form(form): Form<NewFolderForm>,
+) -> Response {
+    let created = shared.engine.create_folder(&form.parent, &form.name).await;
+    let show = created.as_ref().unwrap_or(&form.parent);
+    let page = format!(
+        "folders?path={}",
+        utf8_percent_encode(show, NON_ALPHANUMERIC)
+    );
+    let result = created.map(|_| "已建立資料夾。");
+    finish(&shared, &session, result, form.name, &page)
 }
 
 #[derive(Deserialize)]

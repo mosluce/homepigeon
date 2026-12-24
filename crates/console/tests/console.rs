@@ -399,20 +399,22 @@ fn request(id: &str) -> ApprovalRequest {
     }
 }
 
-const PAGES: [&str; 9] = [
+const PAGES: [&str; 10] = [
     "",
     "setup",
     "status",
     "history",
     "run?id=1",
     "settings",
+    "folders",
     "style.css",
     "live.js",
     "nothing",
 ];
-const ACTIONS: [&str; 13] = [
+const ACTIONS: [&str; 14] = [
     "agent",
     "working-dir",
+    "new-folder",
     "line",
     "secrets-file",
     "public",
@@ -612,6 +614,64 @@ async fn the_setup_leads_from_nothing_to_an_answer() {
     assert!(log.contains("run ended"), "{log}");
     assert!(!log.contains("PRIVATE") && !log.contains(SECRET), "{log}");
     assert!(!log.contains(&f.key) && !log.contains(&f.cookie));
+}
+
+#[tokio::test]
+async fn a_folder_is_chosen_without_typing_its_path() {
+    let f = Fixture::new(None, keychain()).await;
+    let page = f.wait_for("setup", "選擇工作目錄").await;
+    assert!(page.contains("href=\"folders?path=\""));
+    // Without a path it starts somewhere useful.
+    assert!(f.page("folders?path=").await.contains("使用這個資料夾"));
+
+    // The way through the pages, only with what they contain.
+    let link = |page: &str, text: &str| {
+        let before = page.split_once(&format!(">{text}</a>")).unwrap().0;
+        let link = before.rsplit_once("href=\"").unwrap().1;
+        link.trim_end_matches('"').replace("&amp;", "&")
+    };
+    let chosen = |page: &str| {
+        let after = page.split_once("name=\"path\" value=\"").unwrap().1;
+        after.split_once('"').unwrap().0.to_string()
+    };
+    let odd = "a b+c&d=#%41 資料";
+    std::fs::create_dir_all(f.dir.path().join(odd).join("inner")).unwrap();
+    std::fs::create_dir(f.dir.path().join(".dotted")).unwrap();
+    let root = f.dir.path().to_str().unwrap();
+    let encoded: String = root.bytes().map(|b| format!("%{b:02x}")).collect();
+    let page = f.page(&format!("folders?path={encoded}")).await;
+    assert!(!page.contains(".dotted"));
+    let all = f.page(&link(&page, "顯示 1 個隱藏的資料夾")).await;
+    assert!(all.contains(".dotted"));
+    let page = f.page(&link(&page, "a b+c&#38;d=#%41 資料")).await;
+    let page = f.page(&link(&page, "inner")).await;
+    assert!(chosen(&page).ends_with("inner"));
+    let page = f.page(&link(&page, "↑ 上一層")).await;
+
+    let parent = f.dir.path().join(odd);
+    let parent = parent.to_str().unwrap();
+    assert_eq!(chosen(&page).replace("&#38;", "&"), parent);
+    let new = |name| [("parent", parent), ("name", name)];
+    let page = f.act("new-folder", &new("../outside")).await;
+    assert!(page.contains("請填入資料夾名稱") && page.contains("value=\"../outside\""));
+    assert!(!f.dir.path().join("outside").exists());
+    let page = f.act("new-folder", &new("inner")).await;
+    assert!(page.contains("已經有同名的"));
+    let page = f.act("new-folder", &new("<新的>")).await;
+    assert!(page.contains("請填入資料夾名稱"));
+    let page = f.act("new-folder", &new("新的")).await;
+    assert!(page.contains("已建立資料夾") && chosen(&page).ends_with("新的"));
+
+    // Choosing leads to the explanation, not around it.
+    let made = f.dir.path().join(odd).join("新的");
+    let made = made.to_str().unwrap();
+    let page = f.act("working-dir", &[("path", made)]).await;
+    assert!(page.contains("會自動執行"));
+    assert!(f.engine.overview().await.unwrap().working_dir.is_none());
+    f.act("working-dir", &[("path", made), ("confirmed", "yes")])
+        .await;
+    let set = f.engine.overview().await.unwrap().working_dir;
+    assert_eq!(set.as_deref(), Some(made));
 }
 
 #[tokio::test]

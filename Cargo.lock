@@ -1095,6 +1095,7 @@ dependencies = [
  "homepigeon-core",
  "homepigeon-engine",
  "homepigeon-store",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",

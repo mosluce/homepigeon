@@ -19,6 +19,7 @@ homepigeon-channel-line.workspace = true
 homepigeon-core.workspace = true
 homepigeon-engine.workspace = true
 homepigeon-store.workspace = true
+percent-encoding.workspace = true
 serde.workspace = true
 tokio = { workspace = true, features = ["net"] }
 tokio-util.workspace = true

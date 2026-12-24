@@ -263,7 +263,7 @@ impl Engine {
 }
 
 /// File managers copy paths with quotes.
-fn unquote(path: &str) -> &str {
+pub(crate) fn unquote(path: &str) -> &str {
     let path = path.trim();
     ['"', '\'']
         .into_iter()

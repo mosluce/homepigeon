@@ -16,8 +16,8 @@ use homepigeon_broker::{Push, show_input, visible};
 use homepigeon_channel_line::link::LinkState;
 use homepigeon_core::{agent::AgentError, tunnel::TunnelStatus};
 use homepigeon_engine::{
-    AgentState, DirReport, Download, Engine, LineState, Overview, PublicKind, PublicState, Refused,
-    Step,
+    AgentState, DirReport, Download, Engine, Folders, LineState, Overview, PublicKind, PublicState,
+    Refused, Step,
 };
 use homepigeon_store::{ApprovalState, PairingStatus, RunDetails, RunRecord, RunState};
 use serde::Deserialize;
@@ -405,6 +405,14 @@ struct SettingsPage {
 }
 
 #[derive(Template)]
+#[template(path = "folders.html")]
+struct FoldersPage {
+    flash: Flash,
+    folders: Folders,
+    with_hidden: bool,
+}
+
+#[derive(Template)]
 #[template(path = "working_dir.html")]
 struct WorkingDirPage {
     flash: Flash,
@@ -572,6 +580,29 @@ pub async fn settings(
     let flash = take_flash(&shared, &session, &headers);
     Ok(show(&SettingsPage {
         f: Forms { o, flash },
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct Browse {
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    hidden: Option<String>,
+}
+
+pub async fn folders(
+    State(shared): Console,
+    Extension(session): Session,
+    Query(browse): Query<Browse>,
+    headers: HeaderMap,
+) -> Result<Response, Failed> {
+    let with_hidden = browse.hidden.is_some();
+    let folders = shared.engine.folders(&browse.path, with_hidden).await?;
+    Ok(show(&FoldersPage {
+        flash: take_flash(&shared, &session, &headers),
+        folders,
+        with_hidden,
     }))
 }
 

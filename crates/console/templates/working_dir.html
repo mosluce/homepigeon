@@ -17,5 +17,5 @@
 </ul></div>
 <form method="post" action="working-dir"><input type="hidden" name="path" value="{{ path }}">
 <label class="check"><input type="checkbox" name="confirmed" value="yes" required>我了解並信任這個資料夾</label>
-<div class="row"><button>使用這個資料夾</button> <a href="./">返回</a></div></form>
+<div class="row"><button>使用這個資料夾</button> <a href="folders?path={{ path|urlencode }}">選其他資料夾</a></div></form>
 {% endblock %}
