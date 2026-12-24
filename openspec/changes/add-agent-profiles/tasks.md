@@ -9,7 +9,7 @@
 ## 2. 執行
 
 - [x] 2.1 `broker` 依工作的 agent 取得平台與工作目錄，移除全域 `working_dir`、`codex:` 前綴與 `Agent::knows`
-- [ ] 2.2 更換時終止原本的 process tree，結束後才開始下一個工作；測試執行中、等待核准與排隊中三種情況，並在三個平台的 CI 確認子程序都已結束
+- [x] 2.2 更換時終止原本的 process tree，結束後才開始下一個工作；測試執行中、等待核准與排隊中三種情況，並在三個平台的 CI 確認子程序都已結束
 - [x] 2.3 測試對話：換走再換回、同平台的兩個 agent、更換工作目錄都會開始新對話，重新啟動後則會接續
 - [x] 2.4 更換後的說明、`/status` 與 LINE 的權限請求顯示 agent 名稱，並以測試確認
 
@@ -30,6 +30,6 @@
 ## 5. 文件與驗證
 
 - [x] 5.1 更新安裝、LINE 設定、安全說明、README 與變更紀錄，寫明 agent 之間沒有隔離，以及如何還原備份
-- [ ] 5.2 `cargo test --workspace`、`clippy` 與 `cargo deny check` 在 Windows、Linux、macOS 的 CI 通過
+- [x] 5.2 `cargo test --workspace`、`clippy` 與 `cargo deny check` 在 Windows、Linux、macOS 的 CI 通過
 - [ ] 5.3 以 0.3.0 建立的真實資料目錄副本升級，確認設定、配對與對話都保留
 - [ ] 5.4 以真實帳號同時登入 Claude Code 與 Codex，從 LINE 各完成一次工作，並在工作執行中更換 agent，確認原本的工作已停止（使用者）
