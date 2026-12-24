@@ -3,7 +3,7 @@
 - [ ] 1.1 寄出 `docs/compliance.md` 的詢問信，並將 Anthropic 的書面答覆記錄於該文件（公開 beta 的前置條件，不阻擋開發）
 - [ ] 1.2 在三個平台以真實 `claude` 驗證：stdin prompt、`--session-id` 與 `--resume`、保留使用者 MCP、`--permission-prompt-tool` 等待 10 分鐘後仍可允許；記錄最低版本（macOS 已通過，見 `spikes/claude-cli/RESULTS.md`；尚缺 Windows、Linux 與最低版本）
 - [x] 1.3 驗證使用者設定為 `bypassPermissions` 時，`--permission-mode manual` 會覆寫它，且未預先允許的操作會觸發請求
-- [ ] 1.4 以測試 OA 驗證：50 秒時 reply、postback 取得新 token、loading 延續；記錄 token 實際時效
+- [x] 1.4 以測試 OA 驗證：50 秒時 reply、postback 取得新 token、loading 延續；記錄 token 實際時效（2026-12-24 以真實帳號：約 50 秒時的 reply 被接受；點「查看結果」後 loading 再次出現，32 秒後以新 token 送達結果。Token 約 50 秒內可用，沒有量測上限，因為設計不依賴它。LINE 電腦版沒有顯示 loading）
 - [x] 1.5 量測 `claude -p` 冷啟動到第一個輸出的時間；若中位數超過 10 秒，重新評估 design 決策 3
 
 ## 2. 專案骨架
