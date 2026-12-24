@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use homepigeon_autostart::{Autostart, State};
 use homepigeon_broker::{PUSH, Push, WORKING_DIR};
 use homepigeon_channel_line::client::ApiError;
 use homepigeon_core::{agent::ApprovalId, sensitive::Sensitive};
@@ -44,6 +45,35 @@ pub struct DirReport {
 }
 
 impl Engine {
+    /// Whether the broker starts at sign-in, and the program that would.
+    pub async fn autostart(&self) -> (Result<State, Refused>, PathBuf) {
+        let state = self.with_autostart(Autostart::state).await;
+        (state, self.autostart.program().to_path_buf())
+    }
+
+    pub async fn set_autostart(&self, on: bool) -> Result<(), Refused> {
+        let set = if on {
+            Autostart::enable
+        } else {
+            Autostart::disable
+        };
+        self.with_autostart(set).await
+    }
+
+    async fn with_autostart<T: Send + 'static>(
+        &self,
+        work: fn(&Autostart) -> Result<T, homepigeon_autostart::Error>,
+    ) -> Result<T, Refused> {
+        let autostart = self.autostart.clone();
+        tokio::task::spawn_blocking(move || work(&autostart))
+            .await
+            .expect("the autostart does not panic")
+            .map_err(|error| {
+                tracing::warn!(%error, "the autostart failed");
+                Refused::Invalid(error.to_string())
+            })
+    }
+
     /// Checks the agent that is set, or looks for one if there is none or it
     /// is gone.
     pub async fn check_agent(&self) -> Result<(), Refused> {

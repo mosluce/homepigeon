@@ -172,7 +172,7 @@ fn check(access: &Access, request: &mut Request) -> Result<(), Response> {
     else {
         return refuse(StatusCode::NOT_FOUND);
     };
-    if path == "login-links" {
+    if matches!(path, "login-links" | "end") {
         // For our own command, never for a browser.
         let given = headers.get(header::AUTHORIZATION);
         let expected = format!("Bearer {}", access.key.expose());

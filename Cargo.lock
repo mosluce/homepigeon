@@ -1009,6 +1009,7 @@ dependencies = [
  "clap",
  "etcetera",
  "homepigeon-agent-claude",
+ "homepigeon-autostart",
  "homepigeon-console",
  "homepigeon-core",
  "homepigeon-engine",
@@ -1039,6 +1040,14 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "homepigeon-autostart"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "windows-registry",
 ]
 
 [[package]]
@@ -1090,6 +1099,7 @@ dependencies = [
  "base64",
  "getrandom 0.4.4",
  "hmac",
+ "homepigeon-autostart",
  "homepigeon-broker",
  "homepigeon-channel-line",
  "homepigeon-core",
@@ -1125,6 +1135,7 @@ dependencies = [
  "async-trait",
  "base64",
  "homepigeon-agent-claude",
+ "homepigeon-autostart",
  "homepigeon-broker",
  "homepigeon-channel-line",
  "homepigeon-core",
@@ -3229,6 +3240,17 @@ checksum = "f0a017bb8eab108f37103deaa4eaad24ce324c30c6f72628a59250be24c87466"
 dependencies = [
  "windows-core 0.101.0",
  "windows-time",
+]
+
+[[package]]
+name = "windows-registry"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12fbe4d85e19fcacc2735a3585205c4fb144b6a434db14d4c17919f2caca2ae7"
+dependencies = [
+ "windows-link 0.101.0",
+ "windows-result 0.101.0",
+ "windows-strings 0.101.0",
 ]
 
 [[package]]

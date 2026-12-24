@@ -17,6 +17,7 @@ use axum::{
 };
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use hmac::{Hmac, KeyInit, Mac};
+use homepigeon_autostart::Autostart;
 use homepigeon_console::Console;
 use homepigeon_core::{
     agent::{ApprovalId, ApprovalRequest},
@@ -411,7 +412,7 @@ const PAGES: [&str; 10] = [
     "live.js",
     "nothing",
 ];
-const ACTIONS: [&str; 14] = [
+const ACTIONS: [&str; 15] = [
     "agent",
     "working-dir",
     "new-folder",
@@ -423,6 +424,7 @@ const ACTIONS: [&str; 14] = [
     "pairing",
     "unpair",
     "push",
+    "autostart",
     "decide",
     "stop",
     "erase-history",
@@ -672,6 +674,46 @@ async fn a_folder_is_chosen_without_typing_its_path() {
         .await;
     let set = f.engine.overview().await.unwrap().working_dir;
     assert_eq!(set.as_deref(), Some(made));
+}
+
+#[tokio::test]
+async fn starting_at_sign_in_is_off_until_the_owner_turns_it_on() {
+    let f = Fixture::new(None, keychain()).await;
+    let page = f.page("settings").await;
+    assert!(page.contains("<strong>已關閉</strong>") && !page.contains("value=\"off\">關閉"));
+    let page = f.act("autostart", &[("autostart", "on")]).await;
+    assert!(page.contains("下次登入電腦時") && page.contains("<strong>已開啟</strong>"));
+    let page = f.act("autostart", &[("autostart", "off")]).await;
+    assert!(page.contains("已關閉自動啟動") && page.contains("<strong>已關閉</strong>"));
+
+    // Another copy turned it on.
+    let place = f.dir.path().join("autostart");
+    let other = Autostart::for_test(f.dir.path().join("other"), place);
+    other.enable().unwrap();
+    assert!(f.page("settings").await.contains("另一份 homepigeon"));
+    let page = f.act("autostart", &[("autostart", "on")]).await;
+    assert!(page.contains("<strong>已開啟</strong>"));
+    assert_eq!(other.state().unwrap(), homepigeon_autostart::State::Other);
+}
+
+#[tokio::test]
+async fn only_our_command_can_end_the_broker() {
+    let f = Fixture::new(None, keychain()).await;
+    let ask = || f.post("end", &[]);
+    for refused in [
+        ask(),
+        ask().bearer_auth("wrong"),
+        ask()
+            .header("cookie", &f.cookie)
+            .header("origin", &f.origin),
+        ask().bearer_auth(&f.key).header("origin", &f.origin),
+    ] {
+        assert_eq!(refused.send().await.unwrap().status(), 401);
+    }
+    assert!(!f.shutdown.is_cancelled());
+    let response = ask().bearer_auth(&f.key).send().await.unwrap();
+    assert_eq!(response.status(), 202);
+    assert!(f.shutdown.is_cancelled());
 }
 
 #[tokio::test]

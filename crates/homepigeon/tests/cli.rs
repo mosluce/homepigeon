@@ -97,12 +97,42 @@ fn a_damaged_database_stops_the_broker_with_a_reason() {
 }
 
 #[test]
-fn unfinished_commands_fail_instead_of_pretending_to_work() {
+fn stop_returns_when_the_broker_has_ended() {
     let root = tempfile::tempdir().unwrap();
-    let install = ["service", "install"];
-    let output = homepigeon(root.path()).args(install).output().unwrap();
+    let dir = root.path().join("data");
+    let mut broker = start(&dir);
+    let stop = || homepigeon(&dir).arg("stop").output().unwrap();
+    let output = stop();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(broker.0.wait().unwrap().success());
+    assert!(!dir.join("console.json").exists());
+    assert!(logs(&dir).contains("broker stopped"));
+    let output = stop();
     assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("not implemented"));
+    assert!(stderr(&output).contains("not running"));
+}
+
+#[test]
+fn a_broker_in_the_background_outlives_what_started_it() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("data dir");
+    // Not `output`: on Windows the broker would keep the pipes open.
+    let mut background = homepigeon(&dir);
+    background.arg("background").stdin(Stdio::null());
+    background.stdout(Stdio::null()).stderr(Stdio::null());
+    assert!(background.status().unwrap().success());
+    let since = Instant::now();
+    while !homepigeon(&dir)
+        .arg("stop")
+        .output()
+        .unwrap()
+        .status
+        .success()
+    {
+        assert!(since.elapsed() < Duration::from_secs(20), "{}", logs(&dir));
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(logs(&dir).contains("broker stopped"));
 }
 
 #[test]

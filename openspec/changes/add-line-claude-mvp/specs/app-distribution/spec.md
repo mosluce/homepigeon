@@ -19,15 +19,23 @@
 - **THEN** 不發佈該版本的任何檔案
 
 ### Requirement: 登入後自動啟動
-系統 SHALL 提供可選的登入後自動啟動，並以目前使用者的身分執行，MUST NOT 要求系統管理員權限。移除時 MUST 清除其建立的啟動項目。
+系統 SHALL 提供可選的登入後自動啟動，並以目前使用者的身分執行，MUST NOT 要求系統管理員權限。擁有者 MUST 可在 console 的設定開啟與關閉，預設為關閉。背景執行時 MUST NOT 顯示視窗。移除時 MUST 清除其建立的啟動項目。
 
 #### Scenario: 啟用自動啟動
-- **WHEN** 使用者執行 `homepigeon service install` 並重新登入
+- **WHEN** 使用者在 console 的設定開啟自動啟動，或執行 `homepigeon service install`，並重新登入
 - **THEN** broker 在背景執行，且能使用該使用者的 `claude` 登入狀態
 
 #### Scenario: 移除自動啟動
-- **WHEN** 使用者執行 `homepigeon service uninstall`
-- **THEN** 啟動項目被移除，設定與紀錄保留
+- **WHEN** 使用者在 console 的設定關閉自動啟動，或執行 `homepigeon service uninstall`
+- **THEN** 啟動項目被移除，設定與紀錄保留，執行中的 broker 不受影響
+
+#### Scenario: 執行檔已移動
+- **WHEN** 自動啟動指向另一個位置的執行檔或資料目錄
+- **THEN** console 說明這一點，並可改為啟動現在這一份
+
+#### Scenario: 結束背景執行的 broker
+- **WHEN** 使用者執行 `homepigeon stop`
+- **THEN** broker 清理後結束，指令在它完全結束後才返回
 
 ### Requirement: 單一執行個體與資料位置
 系統 SHALL 將資料存放於各平台慣用的使用者資料目錄，並限制只有目前使用者可存取。同一資料目錄 MUST 同時只有一個 daemon。

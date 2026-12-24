@@ -1,5 +1,6 @@
 use std::{
     path::PathBuf,
+    process::Stdio,
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -7,6 +8,7 @@ use std::{
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use homepigeon_agent_claude::{APPROVAL_COMMAND, serve_approvals};
+use homepigeon_autostart::{Autostart, BACKGROUND_COMMAND};
 use homepigeon_console::Console;
 use homepigeon_engine::Engine;
 use homepigeon_store::{Retention, Store};
@@ -14,7 +16,7 @@ use homepigeon_store::{Retention, Store};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    data_dir::DataDir,
+    data_dir::{DataDir, LockError},
     logging,
     open::{self, AccessFile},
 };
@@ -41,17 +43,24 @@ enum Command {
         #[arg(long)]
         print: bool,
     },
+    /// End the running broker.
+    Stop,
+    /// Runs the broker without a window. Used when signing in to Windows.
+    #[command(name = BACKGROUND_COMMAND, hide = true)]
+    Background,
     /// Asks the broker for permission on behalf of the agent.
     #[command(name = APPROVAL_COMMAND, hide = true)]
     McpApproval,
-    /// Start the broker automatically when you sign in.
+    /// Start the broker automatically when you sign in. Also in the console's settings.
     #[command(subcommand)]
     Service(ServiceCommand),
 }
 
 #[derive(Subcommand)]
 enum ServiceCommand {
+    /// From the next sign-in on, as the current user.
     Install,
+    /// Keeps settings, history and a broker that is running.
     Uninstall,
 }
 
@@ -61,11 +70,79 @@ impl Cli {
             Command::Run => run(&DataDir::open(self.data_dir)?),
             Command::Open { print } => open::open(DataDir::open(self.data_dir)?.path(), print),
             Command::McpApproval => Ok(serve_approvals()?),
-            Command::Service(ServiceCommand::Install | ServiceCommand::Uninstall) => {
-                bail!("`service` is not implemented yet")
+            Command::Stop => stop(&DataDir::open(self.data_dir)?),
+            Command::Background => run_in_background(&DataDir::open(self.data_dir)?),
+            Command::Service(command) => {
+                let autostart = autostart(&DataDir::open(self.data_dir)?)?;
+                match command {
+                    ServiceCommand::Install => {
+                        autostart.enable()?;
+                        println!("下次登入時會自動啟動 {}。", autostart.program().display());
+                        println!("現在就要使用，請執行 `homepigeon run`。");
+                    }
+                    ServiceCommand::Uninstall => {
+                        autostart.disable()?;
+                        println!("已關閉自動啟動，設定與紀錄都保留。");
+                    }
+                }
+                Ok(())
             }
         }
     }
+}
+
+fn this_program() -> anyhow::Result<PathBuf> {
+    std::env::current_exe().context("could not find this program")
+}
+
+fn autostart(data: &DataDir) -> anyhow::Result<Autostart> {
+    // The variables that lead to the default directory may be missing at
+    // sign-in, except on Windows, where the command has to be short.
+    let dir = (!cfg!(windows) || !data.is_default())
+        .then(|| std::path::absolute(data.path()))
+        .transpose()
+        .context("could not find the data directory")?;
+    Ok(Autostart::new(this_program()?, dir))
+}
+
+/// Returns when the broker has ended, so that its program can be replaced.
+fn stop(data: &DataDir) -> anyhow::Result<()> {
+    const PATIENCE: Duration = Duration::from_secs(20);
+    open::end(data.path())?;
+    let since = std::time::Instant::now();
+    while let Err(error) = data.lock() {
+        if !matches!(error, LockError::AlreadyRunning) {
+            return Err(error.into());
+        }
+        if since.elapsed() > PATIENCE {
+            bail!("the broker was asked to end but is still running");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    println!("homepigeon 已結束。");
+    Ok(())
+}
+
+/// The new process outlives this one, and what it starts shares its hidden
+/// console instead of opening windows.
+fn run_in_background(data: &DataDir) -> anyhow::Result<()> {
+    let mut command = std::process::Command::new(this_program()?);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+        .arg("--data-dir")
+        .arg(data.path())
+        .arg("run")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("could not start the broker")?;
+    Ok(())
 }
 
 fn run(data: &DataDir) -> anyhow::Result<()> {
@@ -78,8 +155,12 @@ fn run(data: &DataDir) -> anyhow::Result<()> {
         .build()
         .context("could not start the async runtime")?
         .block_on(async {
-            let approver = std::env::current_exe().context("could not find this program")?;
-            let engine = Engine::new(store.clone(), data.path().to_path_buf(), approver)?;
+            let engine = Engine::new(
+                store.clone(),
+                data.path().to_path_buf(),
+                this_program()?,
+                autostart(data)?,
+            )?;
             let engine = Arc::new(engine);
             let console = Console::bind(engine.clone())
                 .await
@@ -91,7 +172,11 @@ fn run(data: &DataDir) -> anyhow::Result<()> {
             eprintln!("homepigeon 執行中。請在另一個終端機執行 `homepigeon open` 開啟主控台，按 Ctrl-C 結束。");
             let (asked, console, ()) = tokio::join!(
                 async {
-                    let result = asked_to_end().await;
+                    let result = tokio::select! {
+                        result = asked_to_end() => result,
+                        // Through the console.
+                        () = shutdown.cancelled() => Ok(()),
+                    };
                     tracing::info!("broker stopping");
                     shutdown.cancel();
                     result

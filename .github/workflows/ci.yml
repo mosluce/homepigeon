@@ -50,6 +50,11 @@ jobs:
       - name: test the system keychain
         if: runner.os != 'Linux'
         run: cargo test --package homepigeon-store --locked -- --ignored keychain
+      - name: start at sign-in
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then sudo loginctl enable-linger "$USER"; fi
+          cargo test --package homepigeon --test autostart --locked -- --ignored
       # Runners have no desktop session, so start a Secret Service for the test.
       - name: test the system keychain (Linux)
         if: runner.os == 'Linux'

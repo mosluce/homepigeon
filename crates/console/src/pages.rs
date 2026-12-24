@@ -16,8 +16,8 @@ use homepigeon_broker::{Push, show_input, visible};
 use homepigeon_channel_line::link::LinkState;
 use homepigeon_core::{agent::AgentError, tunnel::TunnelStatus};
 use homepigeon_engine::{
-    AgentState, DirReport, Download, Engine, Folders, LineState, Overview, PublicKind, PublicState,
-    Refused, Step,
+    AgentState, AutostartState, DirReport, Download, Engine, Folders, LineState, Overview,
+    PublicKind, PublicState, Refused, Step,
 };
 use homepigeon_store::{ApprovalState, PairingStatus, RunDetails, RunRecord, RunState};
 use serde::Deserialize;
@@ -402,6 +402,10 @@ struct RunPage {
 #[template(path = "settings.html")]
 struct SettingsPage {
     f: Forms,
+    autostart: AutostartState,
+    /// Why it is not known.
+    autostart_problem: String,
+    program: String,
 }
 
 #[derive(Template)]
@@ -578,8 +582,14 @@ pub async fn settings(
 ) -> Result<Response, Failed> {
     let o = shared.engine.overview().await?;
     let flash = take_flash(&shared, &session, &headers);
+    let (autostart, program) = shared.engine.autostart().await;
     Ok(show(&SettingsPage {
         f: Forms { o, flash },
+        autostart_problem: autostart
+            .as_ref()
+            .map_or_else(|e| e.to_string(), |_| "".into()),
+        autostart: autostart.unwrap_or(AutostartState::Off),
+        program: program.display().to_string(),
     }))
 }
 

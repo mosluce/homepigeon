@@ -14,6 +14,8 @@ use std::{
     time::Duration,
 };
 
+use homepigeon_autostart::Autostart;
+pub use homepigeon_autostart::State as AutostartState;
 use homepigeon_broker::Broker;
 use homepigeon_channel_line::client::{ApiError, Client};
 use homepigeon_core::{agent::Agent, sensitive::Sensitive, tunnel::Tunnel};
@@ -79,6 +81,7 @@ pub struct Fakes {
 }
 
 pub struct Engine {
+    autostart: Autostart,
     store: Arc<Store>,
     dir: PathBuf,
     gatekeeper: Gatekeeper,
@@ -100,23 +103,31 @@ pub struct Engine {
 impl Engine {
     /// `dir` is the data directory. `approver` is a program that serves
     /// `homepigeon_agent_claude::APPROVAL_COMMAND`.
-    pub fn new(store: Arc<Store>, dir: PathBuf, approver: PathBuf) -> Result<Self, StoreError> {
-        Self::build(store, dir, approver, None)
+    pub fn new(
+        store: Arc<Store>,
+        dir: PathBuf,
+        approver: PathBuf,
+        autostart: Autostart,
+    ) -> Result<Self, StoreError> {
+        Self::build(store, dir, approver, autostart, None)
     }
 
     #[doc(hidden)]
     pub fn for_test(store: Arc<Store>, dir: PathBuf, fakes: Fakes) -> Result<Self, StoreError> {
-        Self::build(store, dir, PathBuf::new(), Some(fakes))
+        let autostart = Autostart::for_test(dir.join("homepigeon"), dir.join("autostart"));
+        Self::build(store, dir, PathBuf::new(), autostart, Some(fakes))
     }
 
     fn build(
         store: Arc<Store>,
         dir: PathBuf,
         approver: PathBuf,
+        autostart: Autostart,
         fakes: Option<Fakes>,
     ) -> Result<Self, StoreError> {
         let agent = fakes.as_ref().map(|fakes| fakes.agent.clone());
         Ok(Self {
+            autostart,
             gatekeeper: Gatekeeper::new(store.clone(), PAIRED_NOTICE)?,
             agent: Arc::new(CurrentAgent::new(store.clone(), approver, agent)),
             store,

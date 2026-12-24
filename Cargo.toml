@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 # internal
 homepigeon-agent-claude = { path = "crates/agent-claude" }
+homepigeon-autostart = { path = "crates/autostart" }
 homepigeon-broker = { path = "crates/broker" }
 homepigeon-channel-line = { path = "crates/channel-line" }
 homepigeon-console = { path = "crates/console" }
@@ -51,6 +52,7 @@ tokio-util = "0.7.20"
 tracing = "0.1.44"
 tracing-appender = "0.2.6"
 unicode-segmentation = "1.14.0"
+windows-registry = "0.101.0"
 uuid = { version = "1.30.0", features = ["v4"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 

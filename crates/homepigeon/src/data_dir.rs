@@ -37,6 +37,10 @@ impl DataDir {
         &self.0
     }
 
+    pub fn is_default(&self) -> bool {
+        default_path().is_ok_and(|path| path == self.0)
+    }
+
     pub fn logs(&self) -> PathBuf {
         self.0.join("logs")
     }

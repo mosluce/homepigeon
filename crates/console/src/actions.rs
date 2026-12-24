@@ -283,6 +283,27 @@ pub async fn push(
 }
 
 #[derive(Deserialize)]
+pub struct AutostartForm {
+    autostart: String,
+}
+
+pub async fn autostart(
+    State(shared): Console,
+    Extension(session): Session,
+    Form(form): Form<AutostartForm>,
+) -> Response {
+    let on = form.autostart == "on";
+    let result = shared.engine.set_autostart(on).await.map(|()| {
+        if on {
+            "下次登入電腦時會自動啟動。"
+        } else {
+            "已關閉自動啟動。目前的 homepigeon 會繼續執行。"
+        }
+    });
+    finish(&shared, &session, result, String::new(), "settings")
+}
+
+#[derive(Deserialize)]
 pub struct DecideForm {
     id: String,
     decision: String,

@@ -16,6 +16,7 @@ anyhow.workspace = true
 clap.workspace = true
 etcetera.workspace = true
 homepigeon-agent-claude.workspace = true
+homepigeon-autostart.workspace = true
 homepigeon-console.workspace = true
 homepigeon-core.workspace = true
 homepigeon-engine.workspace = true

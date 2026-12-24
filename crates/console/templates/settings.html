@@ -10,6 +10,18 @@
 <section><h2>LINE 官方帳號</h2>{% include "forms/line.html" %}</section>
 <section><h2>公開網址</h2>{% include "forms/public.html" %}</section>
 <section><h2>配對</h2>{% include "forms/pairing.html" %}</section>
+<section><h2>自動啟動</h2>
+<p>開啟後，每次<strong>登入這台電腦</strong>時會在背景啟動 homepigeon，不需要開著終端機。開機後還沒登入時不會執行。</p>
+{% if !autostart_problem.is_empty() %}<p class="flash bad" role="status">{{ autostart_problem }}</p>{% endif %}
+{% match autostart %}{% when AutostartState::On %}<p>目前：<strong>已開啟</strong></p>
+{% when AutostartState::Off %}<p>目前：<strong>已關閉</strong></p>
+{% when AutostartState::Other %}<p>目前：<strong>會啟動另一份 homepigeon</strong>，或使用不同的資料目錄。可以改為啟動現在這一份。</p>{% endmatch %}
+<form method="post" action="autostart"><div class="row">
+{% if autostart != AutostartState::On %}<button name="autostart" value="on">{% if autostart == AutostartState::Other %}改用這一份{% else %}開啟自動啟動{% endif %}</button>{% endif %}
+{% if autostart != AutostartState::Off %}<button class="plain" name="autostart" value="off">關閉自動啟動</button>{% endif %}
+</div></form>
+<p class="muted">啟動的程式：<code>{{ program }}</code>。移動檔案後需要重新開啟。如果在系統的登入項目裡停用了它，這裡仍會顯示已開啟。</p>
+</section>
 <section><h2>主動通知</h2>
 <p>預設只用免費的回覆訊息。開啟後會主動傳送訊息，<strong>會消耗官方帳號的訊息額度</strong>，超過方案額度可能產生費用或無法傳送。</p>
 <form method="post" action="push">

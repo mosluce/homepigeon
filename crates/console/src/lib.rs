@@ -13,7 +13,7 @@ use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use axum::{
     Router,
     extract::DefaultBodyLimit,
-    http::header,
+    http::{StatusCode, header},
     middleware,
     routing::{get, post},
 };
@@ -59,13 +59,15 @@ impl Console {
         self.shared.access.url()
     }
 
-    /// Lets its holder ask for one-time links at `login-links` below the URL.
+    /// Lets its holder ask for one-time links at `login-links` below the URL,
+    /// and end the broker at `end`.
     pub fn key(&self) -> &Sensitive<String> {
         &self.shared.access.key
     }
 
+    /// Works until `shutdown`, and cancels it when asked to end.
     pub async fn serve(self, shutdown: CancellationToken) -> io::Result<()> {
-        let served = axum::serve(self.listener, router(self.shared))
+        let served = axum::serve(self.listener, router(self.shared, shutdown.clone()))
             .with_graceful_shutdown(shutdown.clone().cancelled_owned())
             .into_future();
         tokio::pin!(served);
@@ -76,7 +78,7 @@ impl Console {
     }
 }
 
-fn router(shared: Arc<Shared>) -> Router {
+fn router(shared: Arc<Shared>, shutdown: CancellationToken) -> Router {
     let css = [(header::CONTENT_TYPE, "text/css; charset=utf-8")];
     let js = [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")];
     let pages = Router::new()
@@ -90,6 +92,13 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/live.js", get(async move || (js, SCRIPT)))
         .route("/login", get(auth::login))
         .route("/login-links", post(auth::login_link))
+        .route(
+            "/end",
+            post(async move || {
+                shutdown.cancel();
+                StatusCode::ACCEPTED
+            }),
+        )
         .route("/agent", post(actions::agent))
         .route("/working-dir", post(actions::working_dir))
         .route("/new-folder", post(actions::new_folder))
@@ -101,6 +110,7 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/pairing", post(actions::pairing))
         .route("/unpair", post(actions::unpair))
         .route("/push", post(actions::push))
+        .route("/autostart", post(actions::autostart))
         .route("/decide", post(actions::decide))
         .route("/stop", post(actions::stop))
         .route("/erase-history", post(actions::erase_history));

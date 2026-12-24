@@ -2,11 +2,17 @@
 
 在自己的電腦上，用自己已登入的 AI agent CLI，從 LINE 等訊息通道與它對話。
 
-> 狀態：開發初期。各部分已組裝，可在本機 console 完成設定，但尚未以真實的 LINE 官方帳號驗證，也還沒有可下載的版本。第一個 change 見 [`openspec/changes/add-line-claude-mvp/`](openspec/changes/add-line-claude-mvp/)。
+> 狀態：開發初期。已在 macOS 上以真實的 LINE 官方帳號完成對話與權限核准，尚未在其他平台實測，也還沒有可下載的版本。第一個 change 見 [`openspec/changes/add-line-claude-mvp/`](openspec/changes/add-line-claude-mvp/)。
 
 - 技術棧：Rust，單一執行檔，支援 Windows、Linux、macOS
 - MVP：LINE 一對一聊天 + Claude Code + cloudflared tunnel
 - 規格流程：OpenSpec（`openspec list`、`openspec validate --all --strict`）
+
+## 文件
+
+- [安裝、自動啟動、升級與移除](docs/install.md)
+- [設定 LINE 官方帳號與公開網址](docs/line.md)
+- [安全與隱私](docs/security.md)
 
 ## 開發
 
@@ -31,7 +37,16 @@ cargo deny check
 | `tunnel` | cloudflared 的下載、執行與監控，以及自備 URL |
 | `engine` | 依設定組裝並執行 channel、broker、agent 與 tunnel，提供 console 使用的操作 |
 | `console` | 本機 web console：登入、引導設定、狀態、權限請求、紀錄與設定 |
-| `homepigeon` | CLI、資料目錄、log、`open` |
+| `autostart` | 登入時自動啟動，三個平台各自的機制 |
+| `homepigeon` | CLI、資料目錄、log、`open`、`stop` |
+
+### 發佈
+
+1. 更新 `Cargo.toml` 的 `version` 與 `Cargo.lock`，並提交。
+2. 推送對應的 tag，例如 `v0.1.0`。`Release` workflow 會測試並建置五個 target，任一失敗就不會產生 release。
+3. 檢查產生的**草稿** release，再手動發佈。
+
+手動執行 `Release` workflow 可以在不建立 release 的情況下試建。
 
 ## 授權
 

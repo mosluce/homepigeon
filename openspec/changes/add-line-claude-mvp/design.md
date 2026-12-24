@@ -61,7 +61,8 @@ Public 與 console 使用不同 port 和不同 router。tunnel 只指向前者�
 | `tunnel` | cloudflared 取得與監控、自備 URL |
 | `engine` | 依設定組裝並執行以上各部分，設定變更時只重啟受影響的部分 |
 | `console` | 本機 web console |
-| `homepigeon` | CLI、自動啟動 |
+| `autostart` | 登入時自動啟動，三個平台各自的機制 |
+| `homepigeon` | CLI |
 
 主要相依：`tokio`、`axum`、`reqwest`（rustls）、`rusqlite`（內建 SQLite）、`keyring`、`process-wrap`、`askama`。TLS 用 rustls，避免各平台的 OpenSSL 相依。Console 用伺服器端渲染並嵌入執行檔，不需前端建置流程。
 
@@ -178,10 +179,12 @@ Webhook URL 的同步記住自己最近設定的兩個 URL，其他 URL 都視�
 ### 8. 自動啟動使用使用者層級機制
 
 - macOS：LaunchAgent
-- Windows：Task Scheduler 的登入觸發；不使用 Windows Service，因其不在使用者 session 中，無法使用登入狀態
+- Windows：登錄檔 `HKCU\...\Run`。不使用 Windows Service，因其不在使用者 session 中，無法使用登入狀態；不使用 Task Scheduler，因建立登入觸發可能需要系統管理員權限。啟動的是 `background` 指令，它以沒有視窗的方式執行 `run` 後結束，因此 agent 與 cloudflared 也不會跳出視窗。命令超過 260 字元時 Windows 會忽略，所以直接拒絕
 - Linux：systemd user unit
 
-這些環境不會載入 shell profile，因此安裝時保存 `claude` 的絕對路徑與必要的 `PATH`。不保存其他環境變數，因其中可能有 API key；依賴環境變數的使用者會看到說明。
+開關在 console 的設定，CLI 的 `service` 是同一個功能。變更只影響下次登入，不會啟動或結束目前的 broker，因為操作的可能就是它。背景執行時沒有終端機可按 Ctrl-C，因此提供 `homepigeon stop`，經由 console 的金鑰要求結束。意外結束後不自動重啟。
+
+macOS 與 Linux 的這些環境不會載入 shell profile，因此安裝時保存 `claude` 的絕對路徑與必要的 `PATH`。不保存其他環境變數，因其中可能有 API key；依賴環境變數的使用者會看到說明。
 
 ### 9. 儲存與保留
 
@@ -213,6 +216,8 @@ Webhook URL 的同步記住自己最近設定的兩個 URL，其他 URL 都視�
 ### 12. 建置
 
 五個 target 都在 GitHub Actions 的原生 runner 建置與測試。Linux 使用 musl 靜態連結。不以交叉編譯作為 release 來源，因為 process tree、金鑰儲存與自動啟動都需要在真實平台測試。
+
+Release 先建立為草稿，由人檢查後發佈。每個壓縮檔在上傳前都會解開並實際啟動一次；Linux 的檔案另在 Alpine 容器執行，確認沒有相依。Windows 靜態連結 C runtime。壓縮檔附上第三方元件的授權，由 `cargo about` 產生。
 
 ## Risks / Trade-offs
 

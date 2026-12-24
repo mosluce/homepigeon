@@ -50,19 +50,30 @@ impl Drop for AccessFile {
     }
 }
 
-pub fn open(dir: &Path, only_print: bool) -> anyhow::Result<()> {
-    let contents = match fs::read(dir.join(FILE_NAME)) {
-        Ok(contents) => contents,
+/// Asks the broker to end, which takes a moment.
+pub fn end(dir: &Path) -> anyhow::Result<()> {
+    ask(&read(dir)?, "end").map(drop)
+}
+
+fn read(dir: &Path) -> anyhow::Result<Contents> {
+    const PROBLEM: &str = "could not read how to reach the console";
+    match fs::read(dir.join(FILE_NAME)) {
+        Ok(contents) => serde_json::from_slice(&contents).context(PROBLEM),
         Err(error) if error.kind() == io::ErrorKind::NotFound => bail!(NOT_RUNNING),
-        Err(error) => return Err(error).context("could not read how to reach the console"),
-    };
-    let access: Contents =
-        serde_json::from_slice(&contents).context("could not read how to reach the console")?;
-    let link = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .context("could not start the async runtime")?
-        .block_on(ask_for_link(&access))?;
+        Err(error) => Err(error).context(PROBLEM),
+    }
+}
+
+pub fn open(dir: &Path, only_print: bool) -> anyhow::Result<()> {
+    let access = read(dir)?;
+    let link = ask(&access, "login-links")?;
+    let ours = link
+        .strip_prefix(&access.url)
+        .and_then(|rest| rest.strip_prefix("login?link="))
+        .is_some_and(|id| id.bytes().all(|b| b.is_ascii_hexdigit()));
+    if !ours {
+        bail!(NOT_RUNNING);
+    }
 
     if !only_print && has_browser() && start_browser(&link).is_ok() {
         println!("已在瀏覽器開啟主控台。");
@@ -77,7 +88,9 @@ pub fn open(dir: &Path, only_print: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn ask_for_link(access: &Contents) -> anyhow::Result<String> {
+/// Sends what only a holder of the key may ask for.
+#[tokio::main(flavor = "current_thread")]
+async fn ask(access: &Contents, what: &str) -> anyhow::Result<String> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -85,24 +98,16 @@ async fn ask_for_link(access: &Contents) -> anyhow::Result<String> {
         .build()
         .context("could not prepare the request")?;
     let response = client
-        .post(format!("{}login-links", access.url))
+        .post(format!("{}{what}", access.url))
         .bearer_auth(&access.key)
         .send()
         .await;
     // After a crash the file is still there, and something else may have the
     // port by now.
-    let link = match response.and_then(reqwest::Response::error_for_status) {
-        Ok(response) => response.text().await.unwrap_or_default(),
+    match response.and_then(reqwest::Response::error_for_status) {
+        Ok(response) => Ok(response.text().await.unwrap_or_default()),
         Err(_) => bail!(NOT_RUNNING),
-    };
-    let ours = link
-        .strip_prefix(&access.url)
-        .and_then(|rest| rest.strip_prefix("login?link="))
-        .is_some_and(|id| id.bytes().all(|b| b.is_ascii_hexdigit()));
-    if !ours {
-        bail!(NOT_RUNNING);
     }
-    Ok(link)
 }
 
 fn has_browser() -> bool {
