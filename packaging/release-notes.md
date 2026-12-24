@@ -8,7 +8,6 @@
 |---|---|
 | Windows 10 以上（x64） | `windows-setup.exe` |
 | Mac，Apple Silicon，macOS 13 以上 | `mac-apple-silicon.dmg` |
-| Mac，Intel，macOS 13 以上 | `mac-intel.dmg` |
 | Linux（只有命令列） | `linux-x64.tar.gz`、`linux-arm64.tar.gz` |
 
 這是測試版本，**沒有程式碼簽章**，第一次開啟時系統會警告。請先用 `SHA256SUMS` 核對下載的檔案。

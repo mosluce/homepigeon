@@ -215,7 +215,7 @@ macOS 與 Linux 的這些環境不會載入 shell profile，因此安裝時保�
 
 ### 12. 建置
 
-五個 target 都在 GitHub Actions 的原生 runner 建置與測試。Linux 使用 musl 靜態連結。不以交叉編譯作為 release 來源，因為 process tree、金鑰儲存與自動啟動都需要在真實平台測試。
+四個 target 都在 GitHub Actions 的原生 runner 建置與測試。0.3.0 以前另有 Intel Mac（`x86_64-apple-darwin`）；主流的 Mac 已是 Apple Silicon，之後不再提供安裝檔，仍可自行編譯。Linux 使用 musl 靜態連結。不以交叉編譯作為 release 來源，因為 process tree、金鑰儲存與自動啟動都需要在真實平台測試。
 
 Release 先建立為草稿，由人檢查後發佈。每個壓縮檔在上傳前都會解開並實際啟動一次；Linux 的檔案另在 Alpine 容器執行，確認沒有相依。Windows 靜態連結 C runtime。壓縮檔附上第三方元件的授權，由 `cargo about` 產生。
 

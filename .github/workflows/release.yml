@@ -52,7 +52,6 @@ jobs:
         include:
           - { target: x86_64-pc-windows-msvc, os: windows-latest, name: windows }
           - { target: aarch64-apple-darwin, os: macos-latest, name: mac-apple-silicon }
-          - { target: x86_64-apple-darwin, os: macos-15-intel, name: mac-intel }
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, name: linux-x64 }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, name: linux-arm64 }
     runs-on: ${{ matrix.os }}
@@ -130,7 +129,7 @@ jobs:
       - name: write the checksums
         working-directory: dist
         run: |
-          [ "$(ls | wc -l)" = 5 ]
+          [ "$(ls | wc -l)" = 4 ]
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
       - name: create a draft

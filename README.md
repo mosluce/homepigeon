@@ -46,7 +46,7 @@ cargo deny check
 ### 發佈
 
 1. 更新 `Cargo.toml` 的 `version` 與 `Cargo.lock`，在 `CHANGELOG.md` 最上面加上這個版本的段落，並提交。沒有這個段落時 workflow 會失敗。
-2. 推送對應的 tag，例如 `v0.1.0`。`Release` workflow 會測試並建置五個 target，任一失敗就不會產生 release。
+2. 推送對應的 tag，例如 `v0.1.0`。`Release` workflow 會測試並建置四個 target，任一失敗就不會產生 release。
 3. 檢查產生的**草稿** release（說明中已包含該版本的變更），再手動發佈。
 
 手動執行 `Release` workflow 可以在不建立 release 的情況下試建。

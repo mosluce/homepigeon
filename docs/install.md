@@ -16,7 +16,7 @@
 |---|---|
 | Windows | `windows-setup.exe` |
 | Mac，Apple Silicon | `mac-apple-silicon.dmg` |
-| Mac，Intel | `mac-intel.dmg` |
+| Mac，Intel | 0.3.0 是最後一個提供 `mac-intel.dmg` 的版本，之後請自行編譯 |
 | Linux x64 | `linux-x64.tar.gz` |
 | Linux arm64 | `linux-arm64.tar.gz` |
 
