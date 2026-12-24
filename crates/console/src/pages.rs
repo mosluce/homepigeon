@@ -126,6 +126,10 @@ impl Forms {
         .then(|| (kind.install_command(), kind.install_guide()))
     }
 
+    fn install_question(&self) -> Option<&'static str> {
+        self.o.agent_kind?.install_question()
+    }
+
     /// The command to sign in with a terminal, if that is what is missing.
     fn sign_in(&self) -> Option<&'static str> {
         let kind = self.o.agent_kind?;

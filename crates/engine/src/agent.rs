@@ -66,6 +66,14 @@ impl AgentKind {
         }
     }
 
+    /// What the installer asks at its end, if saying yes starts the agent there.
+    pub fn install_question(self) -> Option<&'static str> {
+        match self {
+            Self::Claude => None,
+            Self::Codex => Some("Start Codex now?"),
+        }
+    }
+
     pub fn install_guide(self) -> &'static str {
         match self {
             Self::Claude => "https://code.claude.com/docs/en/setup",

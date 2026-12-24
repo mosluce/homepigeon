@@ -17,7 +17,6 @@
 - 只支援 LINE 一對一聊天的文字訊息
 - 電腦休眠或關機時收不到訊息
 - 聊天室選單還沒有在已有 LINE Official Account Manager 選單的帳號上試過；這種帳號啟用前請先看主控台的說明
-- Codex 還沒有以真正登入的帳號從 LINE 完整使用過
 - 主控台的 agent 登入按鈕還沒有人實際走完登入；遇到問題時，請直接在 Claude Code 或 Codex 登入
 - Anthropic 與 OpenAI 的條款仍有待確認的項目，見 [docs/compliance.md](https://github.com/mosluce/homepigeon/blob/main/docs/compliance.md)
 - Windows 與 Linux 只經過自動測試，還沒有以真實的 agent 與 LINE 完整使用過
