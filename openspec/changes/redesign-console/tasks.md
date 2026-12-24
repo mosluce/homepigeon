@@ -15,8 +15,7 @@
 - [x] 3.1 三個分組與每一列目前的值；測試順序，以及直接開啟時沒有展開的項目
 - [x] 3.2 工作目錄、憑證、配對與 agent 的展開內容，保留沒有金鑰服務、安裝與登入、手動指定位置等既有情況
 - [x] 3.3 公開網址改為一個表單，錯誤顯示在欄位旁，保留下載 cloudflared 與改用 webhook 的同意
-- [ ] 3.4 自動啟動的開關與「另一份」的情況、主動通知的下拉選單；在三個平台測試自動啟動的狀態
-  - 已實作，macOS 測試通過；Windows 與 Linux 等 CI
+- [x] 3.4 自動啟動的開關與「另一份」的情況、主動通知的下拉選單；在三個平台測試自動啟動的狀態
 
 ## 4. 圖文選單
 
@@ -33,7 +32,7 @@
 
 - [x] 6.1 更新 `docs/` 中的操作位置與 `CHANGELOG.md` 的未發佈段落
 - [x] 6.2 以 Vercel Web Interface Guidelines 檢查 template、樣式與 `live.js`，逐項修正或記錄不採用的理由
-- [ ] 6.3 在 Chrome、Safari、Firefox 確認淺色、深色、320 px 寬度與只用鍵盤操作，並檢查文字對比
-  - Chrome、Firefox 162 與 Playwright 的 WebKit 已確認；尚未在 Safari 本身確認，因為需要先在 Safari 設定允許遠端自動化，或手動查看
-- [ ] 6.4 CI 在 Windows、Linux、macOS 通過
-- [ ] 6.5 以真實的官方帳號從設定頁開關圖文選單，並確認斷線時狀態頁標示的位置（使用者）
+- [x] 6.3 在 Chrome、Safari、Firefox 確認淺色、深色、320 px 寬度與只用鍵盤操作，並檢查文字對比
+  - Chrome、Firefox 162 與 Playwright 的 WebKit 以腳本確認，Safari 由使用者確認；文字對比在 Chrome 量測
+- [x] 6.4 CI 在 Windows、Linux、macOS 通過
+- [x] 6.5 以真實的官方帳號從設定頁開關圖文選單，並確認斷線時狀態頁標示的位置（使用者）
