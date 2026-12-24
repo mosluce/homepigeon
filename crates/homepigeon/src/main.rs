@@ -1,11 +1,7 @@
-mod cli;
-mod data_dir;
-mod logging;
-mod open;
-
 use std::process::ExitCode;
 
 use clap::Parser;
+use homepigeon_lib::{cli, data_dir};
 
 fn main() -> ExitCode {
     match cli::Cli::parse().execute() {

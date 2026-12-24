@@ -10,7 +10,12 @@ fn quote(text: &str) -> String {
 }
 
 /// It is not started again after it ended, so that it can be ended.
-pub fn entry(program: &str, data_dir: Option<&str>, path: &str) -> Result<String, &'static str> {
+pub fn entry(
+    program: &str,
+    data_dir: Option<&str>,
+    verb: &str,
+    path: &str,
+) -> Result<String, &'static str> {
     // `:` turns off the meaning of `$` for the whole command.
     let mut command = format!(":{}", quote(program));
     if let Some(dir) = data_dir {
@@ -22,7 +27,7 @@ pub fn entry(program: &str, data_dir: Option<&str>, path: &str) -> Result<String
          Description=homepigeon\n\
          \n\
          [Service]\n\
-         ExecStart={command} run\n\
+         ExecStart={command} {verb}\n\
          Environment={path}\n\
          \n\
          [Install]\n\
@@ -100,7 +105,7 @@ mod tests {
 
     #[test]
     fn the_command_is_not_interpreted() {
-        let entry = entry("/a b/100%", Some("/$HOME/\"q\"\\"), "/bin:/opt/%x").unwrap();
+        let entry = entry("/a b/100%", Some("/$HOME/\"q\"\\"), "run", "/bin:/opt/%x").unwrap();
         let command =
             r#"ExecStart=:"/a b/100%%" --data-dir "/$HOME/\"q\"\\" run"#.to_string() + "\n";
         assert!(entry.contains(&command), "{entry}");

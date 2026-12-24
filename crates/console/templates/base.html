@@ -14,7 +14,7 @@
 </header>
 <main data-step="{% block step %}{% endblock %}">
 <p class="flash bad" id="offline" role="status" hidden>homepigeon 沒有回應，可能已經結束。畫面不是最新狀態。</p>
-<p class="flash bad" id="signed-out" role="status" hidden>登入已失效，請在終端機執行 <code>homepigeon open</code>。</p>
+<p class="flash bad" id="signed-out" role="status" hidden>登入已失效。請從 homepigeon 的圖示重新開啟主控台。從終端機啟動時，請執行 <code>homepigeon open</code>。</p>
 {% block content %}{% endblock %}
 </main>
 </body>

@@ -14,12 +14,17 @@ fn escape(text: &str) -> String {
 /// `Interactive` because the owner waits for the answers; the system slows
 /// down other agents. It is not started again after it ended, so that it can
 /// be ended.
-pub fn entry(program: &str, data_dir: Option<&str>, path: &str) -> Result<String, &'static str> {
+pub fn entry(
+    program: &str,
+    data_dir: Option<&str>,
+    command: &str,
+    path: &str,
+) -> Result<String, &'static str> {
     let mut arguments = vec![program];
     if let Some(dir) = data_dir {
         arguments.extend(["--data-dir", dir]);
     }
-    arguments.push("run");
+    arguments.push(command);
     let arguments: String = arguments
         .into_iter()
         .map(|argument| format!("    <string>{}</string>\n", escape(argument)))
@@ -106,7 +111,7 @@ mod tests {
 
     #[test]
     fn the_agent_gets_exact_arguments_and_only_the_path() {
-        let entry = entry("/a & b/<x>", Some("/data dir"), "/bin:/usr/bin").unwrap();
+        let entry = entry("/a & b/<x>", Some("/data dir"), "run", "/bin:/usr/bin").unwrap();
         let arguments = "    <string>/a &amp; b/&lt;x&gt;</string>\n    \
             <string>--data-dir</string>\n    <string>/data dir</string>\n    <string>run</string>\n";
         assert!(entry.contains(arguments), "{entry}");
@@ -118,7 +123,7 @@ mod tests {
     fn the_system_can_read_it() {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("x.plist");
-        let entry = entry("/a & b/<x>", Some("/資料"), "/bin").unwrap();
+        let entry = entry("/a & b/<x>", Some("/資料"), "run", "/bin").unwrap();
         std::fs::write(&file, entry).unwrap();
         let output = std::process::Command::new("/usr/bin/plutil")
             .args(["-extract", "ProgramArguments", "json", "-o", "-"])

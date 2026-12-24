@@ -48,11 +48,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-pc-windows-msvc, os: windows-latest }
-          - { target: aarch64-apple-darwin, os: macos-latest }
-          - { target: x86_64-apple-darwin, os: macos-15-intel }
-          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
-          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, name: windows }
+          - { target: aarch64-apple-darwin, os: macos-latest, name: mac-apple-silicon }
+          - { target: x86_64-apple-darwin, os: macos-15-intel, name: mac-intel }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, name: linux-x64 }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, name: linux-arm64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
@@ -77,35 +77,34 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: licenses
-      - name: pack
+      # Each is then installed and used, because that is what people download.
+      - name: pack for macOS
+        if: runner.os == 'macOS'
         run: |
-          name=homepigeon-$VERSION-$TARGET
-          mkdir -p "$name" dist
-          cp "target/$TARGET/release/homepigeon"* "$name/" 2>/dev/null || true
-          rm -f "$name"/*.d "$name"/*.pdb
-          cp LICENSE-MIT LICENSE-APACHE THIRD-PARTY-LICENSES.txt "$name/"
-          if [ "$RUNNER_OS" = Windows ]; then
-            7z a -bso0 "dist/$name.zip" "$name"
-          else
-            tar -czf "dist/$name.tar.gz" "$name"
-          fi
-          rm -r "$name"
-      # What people download, and not what was built.
-      - name: unpack and try
+          mkdir dist
+          image=dist/homepigeon-$VERSION-${{ matrix.name }}.dmg
+          packaging/macos/package.sh "target/$TARGET/release" THIRD-PARTY-LICENSES.txt "$VERSION" "$image"
+          packaging/macos/test.sh "$image" "$VERSION"
+      - name: pack for Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          mkdir try && cd try
-          name=homepigeon-$VERSION-$TARGET
-          if [ "$RUNNER_OS" = Windows ]; then
-            7z x -bso0 "../dist/$name.zip"
-          else
-            tar -xzf "../dist/$name.tar.gz"
-          fi
-          ls -l "$name"
-          ../scripts/smoke.sh "./$name/homepigeon" "$VERSION"
-          if [ "$RUNNER_OS" = Linux ]; then
-            # Nothing of the usual system is there.
-            docker run --rm -v "$PWD/$name:/x:ro" alpine /x/homepigeon --version
-          fi
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc /Qp "/DVersion=$env:VERSION" "/DPrograms=$PWD\target\$env:TARGET\release" `
+            "/DLicenses=$PWD\THIRD-PARTY-LICENSES.txt" "/O$PWD\dist" packaging\windows\installer.iss
+          if ($LASTEXITCODE -ne 0) { throw 'the installer could not be made' }
+          packaging\windows\test.ps1 "$PWD\dist\homepigeon-$env:VERSION-windows-setup.exe" $env:VERSION
+      - name: pack for Linux
+        if: runner.os == 'Linux'
+        run: |
+          name=homepigeon-$VERSION-${{ matrix.name }}
+          mkdir -p "$name" dist try
+          cp "target/$TARGET/release/homepigeon" LICENSE-MIT LICENSE-APACHE THIRD-PARTY-LICENSES.txt "$name/"
+          tar -czf "dist/$name.tar.gz" "$name"
+          tar -xzf "dist/$name.tar.gz" -C try
+          scripts/smoke.sh "try/$name/homepigeon" "$VERSION"
+          # Nothing of the usual system is there.
+          docker run --rm -v "$PWD/try/$name:/x:ro" alpine /x/homepigeon --version
       - uses: actions/upload-artifact@v7
         with:
           name: package-${{ matrix.target }}
@@ -120,6 +119,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           pattern: package-*
@@ -139,4 +139,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --prerelease \
             --title "homepigeon ${{ needs.prepare.outputs.version }}" \
-            --generate-notes dist/*
+            --notes-file packaging/release-notes.md dist/*

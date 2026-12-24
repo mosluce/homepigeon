@@ -20,7 +20,9 @@ use hmac::{Hmac, KeyInit, Mac};
 use homepigeon_autostart::Autostart;
 use homepigeon_console::Console;
 use homepigeon_core::{
-    agent::{ApprovalId, ApprovalRequest},
+    agent::{
+        Agent, AgentError, AgentInfo, ApprovalId, ApprovalRequest, RunHost, RunOutcome, RunRequest,
+    },
     sensitive::Sensitive,
     testing::{FakeAgent, FakeTunnel},
     tunnel::{Tunnel, TunnelError, TunnelStatus},
@@ -205,6 +207,14 @@ impl Fixture {
         secrets: Result<Arc<dyn SecretStore>, SecretError>,
         tunnel: Arc<dyn Tunnel>,
     ) -> Self {
+        Self::with(Arc::new(FakeAgent { approval }), secrets, tunnel).await
+    }
+
+    async fn with(
+        agent: Arc<dyn Agent>,
+        secrets: Result<Arc<dyn SecretStore>, SecretError>,
+        tunnel: Arc<dyn Tunnel>,
+    ) -> Self {
         LazyLock::force(&LOG);
         let line = Arc::new(Mutex::new(Line {
             webhook: String::new(),
@@ -214,7 +224,7 @@ impl Fixture {
         let fakes = Fakes {
             line_api: start_line(line.clone()).await,
             secrets,
-            agent: Arc::new(FakeAgent { approval }),
+            agent,
             tunnel,
         };
         let dir = tempfile::tempdir().unwrap();
@@ -251,10 +261,24 @@ impl Fixture {
         fixture
     }
 
+    /// Past the check of the computer.
+    async fn begin(&self) -> String {
+        self.wait_for("setup", "value=\"continue\">").await;
+        self.act("environment", &[("action", "continue")]).await;
+        self.wait_for("setup", "選擇工作目錄").await
+    }
+
+    async fn state(&self) -> Value {
+        let request = self.http.post(format!("{}/state", self.url));
+        let response = request.bearer_auth(&self.key).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        response.json().await.unwrap()
+    }
+
     /// With every step of the setup done, for the user `me`.
     async fn ready(approval: Option<ApprovalRequest>) -> Self {
         let f = Self::new(approval, keychain()).await;
-        f.wait_for("setup", "選擇工作目錄").await;
+        f.begin().await;
         let work = f.dir.path().to_str().unwrap().to_string();
         f.act("working-dir", &[("path", &work), ("confirmed", "yes")])
             .await;
@@ -412,7 +436,8 @@ const PAGES: [&str; 10] = [
     "live.js",
     "nothing",
 ];
-const ACTIONS: [&str; 15] = [
+const ACTIONS: [&str; 16] = [
+    "environment",
     "agent",
     "working-dir",
     "new-folder",
@@ -528,7 +553,7 @@ async fn the_setup_leads_from_nothing_to_an_answer() {
     let f = Fixture::new(None, keychain()).await;
     f.line.lock().unwrap().webhook = OTHER_WEBHOOK.into();
     // The agent is found without any help.
-    f.wait_for("setup", "選擇工作目錄").await;
+    f.begin().await;
 
     // Mistakes are explained and keep what was typed.
     let page = f.act("working-dir", &[("path", "relative/<dir>")]).await;
@@ -621,7 +646,7 @@ async fn the_setup_leads_from_nothing_to_an_answer() {
 #[tokio::test]
 async fn a_folder_is_chosen_without_typing_its_path() {
     let f = Fixture::new(None, keychain()).await;
-    let page = f.wait_for("setup", "選擇工作目錄").await;
+    let page = f.begin().await;
     assert!(page.contains("href=\"folders?path=\""));
     // Without a path it starts somewhere useful.
     assert!(f.page("folders?path=").await.contains("使用這個資料夾"));
@@ -719,7 +744,7 @@ async fn only_our_command_can_end_the_broker() {
 #[tokio::test]
 async fn trouble_with_the_public_url_is_explained() {
     let f = Fixture::with_tunnel(None, keychain(), Arc::new(DeadTunnel)).await;
-    f.wait_for("setup", "選擇工作目錄").await;
+    f.begin().await;
     let work = f.dir.path().to_str().unwrap().to_string();
     f.act("working-dir", &[("path", &work), ("confirmed", "yes")])
         .await;
@@ -841,7 +866,7 @@ async fn unpairing_and_another_account_end_the_access() {
 #[tokio::test]
 async fn without_a_keychain_nothing_is_saved_before_the_owner_agrees() {
     let f = Fixture::new(None, Err(SecretError::Unavailable("none"))).await;
-    f.wait_for("setup", "選擇工作目錄").await;
+    f.begin().await;
     let work = f.dir.path().to_str().unwrap().to_string();
     f.act("working-dir", &[("path", &work), ("confirmed", "yes")])
         .await;
@@ -863,4 +888,68 @@ async fn without_a_keychain_nothing_is_saved_before_the_owner_agrees() {
         let page = f.act("secrets-file", &[("confirmed", "yes")]).await;
         assert!(page.contains("使用系統的金鑰儲存區"));
     }
+}
+
+/// Signs in when told to.
+#[derive(Default)]
+struct SignedOut(Mutex<bool>);
+
+#[async_trait]
+impl Agent for SignedOut {
+    async fn probe(&self) -> Result<AgentInfo, AgentError> {
+        if !*self.0.lock().unwrap() {
+            return Err(AgentError::NotSignedIn);
+        }
+        Ok(AgentInfo {
+            program: "/fake/agent".into(),
+            version: "9.9.9".into(),
+        })
+    }
+
+    async fn run(
+        &self,
+        _: RunRequest,
+        _: Arc<dyn RunHost>,
+        _: CancellationToken,
+    ) -> Result<RunOutcome, AgentError> {
+        Err(AgentError::NotSignedIn)
+    }
+}
+
+#[tokio::test]
+async fn the_setup_waits_for_what_the_computer_needs() {
+    let agent = Arc::new(SignedOut::default());
+    let secrets = Err(SecretError::Unavailable("none"));
+    let f = Fixture::with(agent.clone(), secrets, Arc::new(DeadTunnel)).await;
+    let page = f.wait_for("setup", "尚未登入").await;
+    assert!(page.contains("value=\"continue\" disabled>"));
+    let page = f.act("environment", &[("action", "continue")]).await;
+    assert!(page.contains("請先處理") && page.contains("檢查這台電腦"));
+    assert_eq!(f.state().await["level"], "setup");
+
+    *agent.0.lock().unwrap() = true;
+    f.act("environment", &[("action", "check")]).await;
+    // Without a keychain there is only a note.
+    let page = f.wait_for("setup", "value=\"continue\">").await;
+    assert!(page.contains("class=\"note\"") && page.contains("Claude Code 9.9.9"));
+    let page = f.act("environment", &[("action", "continue")]).await;
+    assert!(page.contains("選擇工作目錄"));
+}
+
+#[tokio::test]
+async fn the_desktop_app_learns_what_to_show() {
+    let f = Fixture::ready(None).await;
+    let mut state = f.state().await;
+    for _ in 0..100 {
+        if state["level"] == "ok" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        state = f.state().await;
+    }
+    assert_eq!(state, json!({ "level": "ok", "text": "已連線" }));
+    // Only for its holder of the key.
+    let request = f.post("state", &[]).header("cookie", &f.cookie);
+    let response = request.header("origin", &f.origin).send().await.unwrap();
+    assert_eq!(response.status(), 401);
 }

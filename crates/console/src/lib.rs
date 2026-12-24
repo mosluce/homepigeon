@@ -60,7 +60,7 @@ impl Console {
     }
 
     /// Lets its holder ask for one-time links at `login-links` below the URL,
-    /// and end the broker at `end`.
+    /// for a summary at `state`, and end the broker at `end`.
     pub fn key(&self) -> &Sensitive<String> {
         &self.shared.access.key
     }
@@ -91,6 +91,7 @@ fn router(shared: Arc<Shared>, shutdown: CancellationToken) -> Router {
         .route("/style.css", get(async move || (css, STYLE)))
         .route("/live.js", get(async move || (js, SCRIPT)))
         .route("/login", get(auth::login))
+        .route("/state", post(pages::app))
         .route("/login-links", post(auth::login_link))
         .route(
             "/end",
@@ -99,6 +100,7 @@ fn router(shared: Arc<Shared>, shutdown: CancellationToken) -> Router {
                 StatusCode::ACCEPTED
             }),
         )
+        .route("/environment", post(actions::environment))
         .route("/agent", post(actions::agent))
         .route("/working-dir", post(actions::working_dir))
         .route("/new-folder", post(actions::new_folder))

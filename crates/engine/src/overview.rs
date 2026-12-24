@@ -6,14 +6,15 @@ use homepigeon_core::sensitive::Sensitive;
 use homepigeon_store::{PairingStatus, PendingApproval, RunRecord};
 
 use crate::{
-    AGENT_PROGRAM, AgentState, Download, Engine, LINE_ACCOUNT, LINK_VERIFIED, LineAccount,
-    LineState, PublicSettings, PublicState, Refused, YES, lock,
+    AGENT_PROGRAM, AgentState, Download, Engine, Environment, LINE_ACCOUNT, LINK_VERIFIED,
+    LineAccount, LineState, PublicSettings, PublicState, Refused, YES, environment::CONFIRMED,
+    lock,
 };
 
 /// The steps of the setup, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Step {
-    Agent,
+    Environment,
     WorkingDir,
     Line,
     Public,
@@ -21,6 +22,9 @@ pub enum Step {
 }
 
 pub struct Overview {
+    pub environment: Environment,
+    /// The owner has seen it, or used a version that did not show it.
+    pub environment_confirmed: bool,
     pub agent: AgentState,
     pub agent_program: Option<String>,
     pub working_dir: Option<String>,
@@ -51,7 +55,10 @@ impl Overview {
     /// counts, so a short interruption does not start the setup again.
     pub fn next_step(&self) -> Option<Step> {
         [
-            (Step::Agent, self.agent_program.is_some()),
+            (
+                Step::Environment,
+                self.environment_confirmed && self.agent_program.is_some(),
+            ),
             (Step::WorkingDir, self.working_dir.is_some()),
             (Step::Line, self.account.is_some()),
             (Step::Public, self.public.kind.is_some() && self.verified),
@@ -69,6 +76,9 @@ impl Engine {
             .db(move |store| {
                 let working_dir = store.setting(WORKING_DIR)?;
                 Ok(Overview {
+                    environment: Environment::default(),
+                    environment_confirmed: working_dir.is_some()
+                        || store.setting(CONFIRMED)?.is_some(),
                     agent: AgentState::Checking,
                     agent_program: store.setting(AGENT_PROGRAM)?,
                     working_dir_exists: working_dir
@@ -99,6 +109,7 @@ impl Engine {
                 })
             })
             .await?;
+        overview.environment = self.environment();
         overview.agent = self.agent.state.borrow().clone();
         overview.no_keychain = *lock(&self.no_keychain);
         overview.line = self.line.borrow().clone();

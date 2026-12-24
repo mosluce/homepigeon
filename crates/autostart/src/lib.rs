@@ -23,7 +23,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Starts `homepigeon run` without a window, for Windows.
+/// Runs the broker.
+pub const RUN_COMMAND: &str = "run";
+/// Starts the same without a window, for Windows.
 pub const BACKGROUND_COMMAND: &str = "background";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +65,7 @@ impl From<io::Error> for Error {
 pub struct Autostart {
     program: PathBuf,
     data_dir: Option<PathBuf>,
+    command: &'static str,
     /// A directory, or a registry key on Windows.
     place: Option<PathBuf>,
     /// The system looks at `place`, so it has to be told about changes.
@@ -71,10 +74,12 @@ pub struct Autostart {
 
 impl Autostart {
     /// `data_dir` can be left out if the program finds it on its own.
-    pub fn new(program: PathBuf, data_dir: Option<PathBuf>) -> Self {
+    /// `command` tells the program what to do.
+    pub fn new(program: PathBuf, data_dir: Option<PathBuf>, command: &'static str) -> Self {
         Self {
             program,
             data_dir,
+            command,
             place: system::place(),
             real: true,
         }
@@ -86,6 +91,7 @@ impl Autostart {
         Self {
             program,
             data_dir: Some(place.clone()),
+            command: RUN_COMMAND,
             place: Some(place),
             real: false,
         }
@@ -103,7 +109,7 @@ impl Autostart {
             return Ok(State::Off);
         };
         let expected = self.arguments().and_then(|(program, data_dir)| {
-            system::entry(program, data_dir, "").map_err(Error::Unsupported)
+            system::entry(program, data_dir, self.command, "").map_err(Error::Unsupported)
         });
         Ok(match expected {
             Ok(expected) if without_path(&found).eq(without_path(&expected)) => State::On,
@@ -118,8 +124,8 @@ impl Autostart {
         let place = self.place.as_ref().ok_or(NO_HOME)?;
         let (program, data_dir) = self.arguments()?;
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let entry =
-            system::entry(program, data_dir, &usable_path(&path)).map_err(Error::Unsupported)?;
+        let entry = system::entry(program, data_dir, self.command, &usable_path(&path))
+            .map_err(Error::Unsupported)?;
         system::write(place, &entry)?;
         if self.real {
             system::changed();

@@ -14,45 +14,69 @@
 
 | 電腦 | 檔名結尾 |
 |---|---|
-| Windows | `x86_64-pc-windows-msvc.zip` |
-| Mac，Apple Silicon | `aarch64-apple-darwin.tar.gz` |
-| Mac，Intel | `x86_64-apple-darwin.tar.gz` |
-| Linux x64 | `x86_64-unknown-linux-musl.tar.gz` |
-| Linux arm64 | `aarch64-unknown-linux-musl.tar.gz` |
+| Windows | `windows-setup.exe` |
+| Mac，Apple Silicon | `mac-apple-silicon.dmg` |
+| Mac，Intel | `mac-intel.dmg` |
+| Linux x64 | `linux-x64.tar.gz` |
+| Linux arm64 | `linux-arm64.tar.gz` |
 
-計算下載檔的 SHA-256，並與同一個 release 的 `SHA256SUMS` 比對：
+目前的版本**沒有程式碼簽章**，第一次開啟時系統會警告。放行之前，請先計算下載檔的 SHA-256，並與同一個 release 的 `SHA256SUMS` 比對：
 
 ```sh
-shasum -a 256 homepigeon-*.tar.gz        # macOS
+shasum -a 256 homepigeon-*.dmg           # macOS
 sha256sum homepigeon-*.tar.gz            # Linux
-Get-FileHash homepigeon-*.zip            # Windows PowerShell
+Get-FileHash homepigeon-*.exe            # Windows PowerShell
 ```
 
 ## 安裝
 
-解壓縮後，把 `homepigeon` 放到固定的位置，例如 macOS 與 Linux 的 `~/.local/bin`，或 Windows 的 `%LOCALAPPDATA%\Programs\homepigeon`。自動啟動會記住這個位置，之後移動檔案就需要重新開啟自動啟動。
+### macOS
 
-目前的版本**沒有程式碼簽章**，第一次執行時系統會警告。請先完成上面的 SHA-256 比對，再放行：
+1. 開啟 `.dmg`，把 homepigeon 拖到「應用程式」。不要直接在映像檔裡開啟。
+2. 從「應用程式」開啟 homepigeon。系統擋下時，到「系統設定 → 隱私權與安全性」選擇「強制打開」。
+3. 選單列右側會出現鴿子圖示。選單列放不下時 macOS 會把圖示藏起來，這時再開啟一次 homepigeon，就會打開主控台。
 
-- **macOS**：執行一次後，到「系統設定 → 隱私權與安全性」選擇「強制打開」。
-- **Windows**：在 SmartScreen 選擇「其他資訊 → 仍要執行」。
+### Windows
 
-## 第一次使用
+1. 執行安裝程式。SmartScreen 警告時，選擇「其他資訊 → 仍要執行」。不需要系統管理員權限。
+2. 完成後開啟 homepigeon，圖示在工作列右側的通知區域，可能收在「^」裡。
+
+### Linux
+
+Linux 沒有圖示，以命令列使用。解壓縮後把 `homepigeon` 放到固定的位置，例如 `~/.local/bin`，再執行：
 
 ```sh
 homepigeon run     # 保持執行
 homepigeon open    # 在另一個終端機開啟主控台
 ```
 
-依主控台的引導完成設定。主控台只能在執行 homepigeon 的電腦上開啟。沒有桌面環境的 Linux 主機會印出連結與 SSH 轉發的指令。
+沒有桌面環境的主機會印出連結與 SSH 轉發的指令。
+
+## 第一次使用
+
+第一次開啟時，瀏覽器會打開主控台並檢查這台電腦：Claude Code 是否安裝並登入、金鑰儲存區、連接埠，以及到 LINE 的連線。處理完標示為「異常」的項目，按「繼續」完成設定。
+
+主控台只能在執行 homepigeon 的電腦上開啟。
+
+macOS 可能詢問是否允許 `homepigeon` 存取鑰匙圈，請選擇「永遠允許」。**回應之前，homepigeon 讀不到 LINE 憑證，不會回覆訊息。**
+
+## 圖示的選單
+
+| 項目 | 作用 |
+|---|---|
+| 第一行 | 目前狀態。圖示有圓點時，表示需要你處理 |
+| 開啟主控台 | 設定、狀態與紀錄 |
+| 重新啟動 | 中斷執行中的工作並重新啟動 |
+| 開啟 log 資料夾 | 查看問題的原因 |
+| 結束 homepigeon | 結束後就收不到訊息 |
 
 ## 自動啟動
 
-在主控台的「設定 → 自動啟動」開啟或關閉。也可以使用指令 `homepigeon service install` 與 `homepigeon service uninstall`。
+在主控台的「設定 → 自動啟動」開啟或關閉。
 
 - 在你**登入電腦**時啟動，不是開機時，因為需要你的 Claude Code 登入狀態與金鑰儲存區。
-- 以你的身分在背景執行，不需要系統管理員權限。用 `homepigeon open` 開啟主控台，用 `homepigeon stop` 結束。
-- 意外結束時不會自動重新啟動，直到下次登入。
+- 以你的身分在背景執行，不需要系統管理員權限，也不會自己打開瀏覽器。
+- 意外結束時不會自動重新啟動，請從圖示的選單重新啟動。
 
 | 系統 | 使用的機制 |
 |---|---|
@@ -60,7 +84,9 @@ homepigeon open    # 在另一個終端機開啟主控台
 | Windows | 登錄檔 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `homepigeon` |
 | Linux | systemd user unit `homepigeon.service` |
 
-macOS 與 Linux 只會保存開啟當下的 `PATH`，讓 agent 找得到工具。**其他環境變數不會保存**，因為其中可能有 API key。如果你的 Claude Code 依賴環境變數，請改寫在 Claude Code 自己的設定檔。安裝新工具而改變 `PATH` 時，請先關閉再重新開啟自動啟動，並從新的終端機執行 homepigeon。
+在 macOS，homepigeon 每次啟動時會執行一次你的登入 shell，取得和終端機相同的 `PATH`，讓 agent 找得到工具。安裝新工具後重新啟動 homepigeon 即可。Linux 的自動啟動則保存開啟當下的 `PATH`，改變時請關閉再重新開啟。
+
+**其他環境變數不會帶入**，因為其中可能有 API key。如果你的 Claude Code 依賴環境變數，請改寫在 Claude Code 自己的設定檔。
 
 Linux 主機若要在登出後繼續執行，請另外執行 `loginctl enable-linger`。
 
@@ -68,17 +94,17 @@ Linux 主機若要在登出後繼續執行，請另外執行 `loginctl enable-li
 
 ## 升級
 
-1. `homepigeon stop`
-2. 以新的檔案取代原本的檔案
-3. `homepigeon run`，或重新登入
+- **macOS**：從選單結束 homepigeon，把新版拖到「應用程式」取代舊版，再開啟。
+- **Windows**：直接執行新版的安裝程式，會先結束執行中的 homepigeon。
+- **Linux**：執行 `homepigeon stop`，取代檔案後再啟動。
 
-設定、配對與待領結果會保留，升級資料格式前會自動備份。macOS 可能再次詢問是否允許存取鑰匙圈，因為程式已經不同。舊版無法開啟新版的資料，會直接拒絕啟動，不會更動資料。
+設定、配對與待領結果會保留，升級資料格式前會自動備份。**macOS 可能再次詢問鑰匙圈**，因為程式已經不同；更新後請留在電腦前，選擇「永遠允許」後才會開始回覆訊息。從 `0.1.0` 升級並開啟過自動啟動時，請到設定按「改用這一份」。舊版無法開啟新版的資料，會直接拒絕啟動，不會更動資料。
 
 ## 移除
 
 1. 在主控台關閉自動啟動，並解除配對
-2. `homepigeon stop`
-3. 刪除 `homepigeon` 執行檔
+2. 從選單結束 homepigeon（Linux 執行 `homepigeon stop`）
+3. macOS 把 homepigeon 從「應用程式」丟到垃圾桶；Windows 在「設定 → 應用程式」移除；Linux 刪除執行檔
 4. 刪除資料目錄：
    - macOS：`~/Library/Application Support/homepigeon`
    - Windows：`%LOCALAPPDATA%\homepigeon`
@@ -87,3 +113,7 @@ Linux 主機若要在登出後繼續執行，請另外執行 `loginctl enable-li
 6. 到 LINE Developers Console 撤銷 Channel access token，並移除 webhook URL；用過自己的 Cloudflare Tunnel 時，也刪除那條 tunnel
 
 Claude Code 自己保存的對話不會被刪除。
+
+## 進階：命令列
+
+圖示與命令列控制的是同一個 homepigeon。程式在 macOS 的 `/Applications/homepigeon.app/Contents/MacOS/homepigeon`，或 Windows 的 `%LOCALAPPDATA%\Programs\homepigeon\homepigeon.exe`。可用的指令有 `run`、`open`、`stop`、`service install` 與 `service uninstall`。

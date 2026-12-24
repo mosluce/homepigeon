@@ -69,6 +69,26 @@ async fn finish_setting(
 }
 
 #[derive(Deserialize)]
+pub struct EnvironmentForm {
+    action: String,
+}
+
+pub async fn environment(
+    State(shared): Console,
+    Extension(session): Session,
+    Form(form): Form<EnvironmentForm>,
+) -> Response {
+    let result = if form.action == "continue" {
+        shared.engine.confirm_environment().await
+    } else {
+        // The page shows how it goes.
+        shared.engine.check_environment_in_background();
+        Ok(())
+    };
+    finish_setting(&shared, &session, result.map(|()| ""), String::new()).await
+}
+
+#[derive(Deserialize)]
 pub struct AgentForm {
     /// Empty to check again.
     #[serde(default)]

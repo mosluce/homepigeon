@@ -2,6 +2,7 @@
 //! settings say, and changes those settings for the local console.
 
 mod agent;
+mod environment;
 mod folders;
 mod overview;
 mod public;
@@ -31,6 +32,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::CurrentAgent;
 pub use crate::{
     agent::AgentState,
+    environment::{Environment, Finding},
     folders::{Folder, Folders},
     overview::{Overview, Step},
     public::{Download, PublicKind, PublicSettings, PublicState},
@@ -86,6 +88,9 @@ pub struct Engine {
     dir: PathBuf,
     gatekeeper: Gatekeeper,
     agent: Arc<CurrentAgent>,
+    /// This program, or a stand-in.
+    approver: PathBuf,
+    environment: Mutex<Environment>,
     fakes: Option<Fakes>,
     secrets: tokio::sync::Mutex<Option<Arc<dyn SecretStore>>>,
     no_keychain: Mutex<bool>,
@@ -129,7 +134,9 @@ impl Engine {
         Ok(Self {
             autostart,
             gatekeeper: Gatekeeper::new(store.clone(), PAIRED_NOTICE)?,
-            agent: Arc::new(CurrentAgent::new(store.clone(), approver, agent)),
+            agent: Arc::new(CurrentAgent::new(store.clone(), approver.clone(), agent)),
+            environment: Mutex::new(Environment::of(&approver)),
+            approver,
             store,
             dir,
             fakes,

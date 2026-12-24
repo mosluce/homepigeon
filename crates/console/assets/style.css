@@ -22,7 +22,7 @@ button, a.button { font: inherit; padding: .45rem 1rem; border-radius: .35rem; b
 a.button { display: inline-block; text-decoration: none; }
 button.plain { background: none; color: var(--accent); }
 button.danger { background: none; color: var(--bad); border-color: var(--bad); }
-[inert] button { opacity: .5; }
+[inert] button, button:disabled { opacity: .5; cursor: default; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 pre { background: var(--soft); border-radius: .35rem; padding: .75rem; white-space: pre-wrap; overflow-wrap: anywhere;
   max-height: 30rem; overflow-y: auto; }
@@ -34,9 +34,10 @@ details { margin: .75rem 0; }
 .warning { border-left: 4px solid var(--busy); padding: .1rem 1rem; background: var(--soft); }
 .parts { list-style: none; padding: 0; margin: 0; }
 .parts li { padding: .5rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+ul.parts + form { margin-top: 1rem; }
 .parts li:first-child { border-top: 0; }
 .level { display: inline-block; min-width: 3.6rem; font-size: .85rem; font-weight: 600; color: var(--muted); }
-.ok > .level { color: var(--accent); } .bad > .level { color: var(--bad); } .busy > .level { color: var(--busy); }
+.ok > .level { color: var(--accent); } .bad > .level { color: var(--bad); } .busy > .level, .note > .level { color: var(--busy); }
 .folders { list-style: none; padding: 0; max-height: 24rem; overflow-y: auto; border: 1px solid var(--line); border-radius: .35rem; }
 .folders a { display: block; padding: .45rem .75rem; overflow-wrap: anywhere; }
 .folders li + li { border-top: 1px solid var(--line); }

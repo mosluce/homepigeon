@@ -27,7 +27,7 @@ const SESSION_VALID_FOR: Duration = Duration::from_secs(12 * 60 * 60);
 
 const SIGNED_OUT: &str = "<!doctype html><html lang=\"zh-Hant\"><meta charset=\"utf-8\">\
     <title>homepigeon</title><h1>尚未登入</h1>\
-    <p>請在終端機執行 <code>homepigeon open</code> 重新開啟主控台。</p>";
+    <p>請從 homepigeon 的圖示重新開啟主控台。從終端機啟動時，請執行 <code>homepigeon open</code>。</p>";
 
 /// The result of the last action, shown once.
 #[derive(Debug, Clone, Default)]
@@ -172,8 +172,8 @@ fn check(access: &Access, request: &mut Request) -> Result<(), Response> {
     else {
         return refuse(StatusCode::NOT_FOUND);
     };
-    if matches!(path, "login-links" | "end") {
-        // For our own command, never for a browser.
+    if matches!(path, "login-links" | "state" | "end") {
+        // For our own programs, never for a browser.
         let given = headers.get(header::AUTHORIZATION);
         let expected = format!("Bearer {}", access.key.expose());
         let known = given.is_some_and(|given| same(given.as_bytes(), expected.as_bytes()));

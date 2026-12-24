@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use homepigeon_agent_claude::{APPROVAL_COMMAND, serve_approvals};
-use homepigeon_autostart::{Autostart, BACKGROUND_COMMAND};
+use homepigeon_autostart::{Autostart, BACKGROUND_COMMAND, RUN_COMMAND};
 use homepigeon_console::Console;
 use homepigeon_engine::Engine;
 use homepigeon_store::{Retention, Store};
@@ -16,6 +16,7 @@ use homepigeon_store::{Retention, Store};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    app::AT_SIGN_IN,
     data_dir::{DataDir, LockError},
     logging,
     open::{self, AccessFile},
@@ -36,7 +37,11 @@ pub struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Run the broker in the foreground.
-    Run,
+    Run {
+        /// Log to the files only.
+        #[arg(long, hide = true)]
+        quiet: bool,
+    },
     /// Open the local console in a browser.
     Open {
         /// Print the link instead of starting a browser.
@@ -67,7 +72,7 @@ enum ServiceCommand {
 impl Cli {
     pub fn execute(self) -> anyhow::Result<()> {
         match self.command {
-            Command::Run => run(&DataDir::open(self.data_dir)?),
+            Command::Run { quiet } => run(&DataDir::open(self.data_dir)?, quiet),
             Command::Open { print } => open::open(DataDir::open(self.data_dir)?.path(), print),
             Command::McpApproval => Ok(serve_approvals()?),
             Command::Stop => stop(&DataDir::open(self.data_dir)?),
@@ -78,7 +83,7 @@ impl Cli {
                     ServiceCommand::Install => {
                         autostart.enable()?;
                         println!("下次登入時會自動啟動 {}。", autostart.program().display());
-                        println!("現在就要使用，請執行 `homepigeon run`。");
+                        println!("現在就要使用，請直接開啟 homepigeon，或執行 `homepigeon run`。");
                     }
                     ServiceCommand::Uninstall => {
                         autostart.disable()?;
@@ -102,13 +107,24 @@ fn autostart(data: &DataDir) -> anyhow::Result<Autostart> {
         .then(|| std::path::absolute(data.path()))
         .transpose()
         .context("could not find the data directory")?;
-    Ok(Autostart::new(this_program()?, dir))
+    let program = this_program()?;
+    // With an icon, if that is installed next to this program.
+    let app = program.with_file_name(format!("homepigeon-app{}", std::env::consts::EXE_SUFFIX));
+    if crate::app::AVAILABLE && app.is_file() {
+        return Ok(Autostart::new(app, dir, AT_SIGN_IN));
+    }
+    let command = if cfg!(windows) {
+        BACKGROUND_COMMAND
+    } else {
+        RUN_COMMAND
+    };
+    Ok(Autostart::new(program, dir, command))
 }
 
 /// Returns when the broker has ended, so that its program can be replaced.
 fn stop(data: &DataDir) -> anyhow::Result<()> {
     const PATIENCE: Duration = Duration::from_secs(20);
-    open::end(data.path())?;
+    open::Remote::new(data.path())?.end()?;
     let since = std::time::Instant::now();
     while let Err(error) = data.lock() {
         if !matches!(error, LockError::AlreadyRunning) {
@@ -119,6 +135,7 @@ fn stop(data: &DataDir) -> anyhow::Result<()> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+    // The desktop app notices that too, a moment later.
     println!("homepigeon 已結束。");
     Ok(())
 }
@@ -145,10 +162,10 @@ fn run_in_background(data: &DataDir) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn run(data: &DataDir) -> anyhow::Result<()> {
+fn run(data: &DataDir, quiet: bool) -> anyhow::Result<()> {
     // Held until the function returns; the OS releases it if we crash.
     let _lock = data.lock()?;
-    let _logs = logging::init(&data.logs())?;
+    let _logs = logging::init(&data.logs(), quiet)?;
     let store = Arc::new(Store::open(data.path())?);
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()

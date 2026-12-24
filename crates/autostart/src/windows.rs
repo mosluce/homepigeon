@@ -5,8 +5,6 @@
 #[cfg(windows)]
 pub use real::*;
 
-use crate::BACKGROUND_COMMAND;
-
 /// Windows ignores longer commands.
 const LONGEST: usize = 260;
 
@@ -17,12 +15,17 @@ fn quote(text: &str) -> String {
 }
 
 /// Programs get the user's own `PATH` here.
-pub fn entry(program: &str, data_dir: Option<&str>, _path: &str) -> Result<String, &'static str> {
+pub fn entry(
+    program: &str,
+    data_dir: Option<&str>,
+    verb: &str,
+    _path: &str,
+) -> Result<String, &'static str> {
     let mut command = quote(program);
     if let Some(dir) = data_dir {
         command += &format!(" --data-dir {}", quote(dir));
     }
-    command += &format!(" {BACKGROUND_COMMAND}");
+    command += &format!(" {verb}");
     if command.encode_utf16().count() > LONGEST {
         return Err("homepigeon 或資料目錄的路徑太長，Windows 無法自動啟動。請移到較短的路徑。");
     }
@@ -99,11 +102,11 @@ mod tests {
 
     #[test]
     fn the_command_line_keeps_paths_together() {
-        let entry = entry(r"C:\a b\homepigeon.exe", Some(r"D:\"), "").unwrap();
+        let entry = entry(r"C:\a b\homepigeon.exe", Some(r"D:\"), "background", "").unwrap();
         assert_eq!(
             entry,
             r#""C:\a b\homepigeon.exe" --data-dir "D:\\" background"#
         );
-        assert!(super::entry(&"x".repeat(260), None, "").is_err());
+        assert!(super::entry(&"x".repeat(260), None, "background", "").is_err());
     }
 }

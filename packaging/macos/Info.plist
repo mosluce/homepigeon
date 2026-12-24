@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>io.github.mosluce.homepigeon</string>
+  <key>CFBundleName</key><string>homepigeon</string>
+  <key>CFBundleExecutable</key><string>homepigeon-app</string>
+  <key>CFBundleIconFile</key><string>homepigeon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>CFBundleDevelopmentRegion</key><string>zh_TW</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSDesktopFolderUsageDescription</key><string>你從 LINE 交給 agent 的工作需要使用「桌面」裡的檔案。</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>你從 LINE 交給 agent 的工作需要使用「文件」裡的檔案。</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>你從 LINE 交給 agent 的工作需要使用「下載項目」裡的檔案。</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>你從 LINE 交給 agent 的工作需要使用外接磁碟裡的檔案。</string>
+  <key>NSNetworkVolumesUsageDescription</key><string>你從 LINE 交給 agent 的工作需要使用網路磁碟裡的檔案。</string>
+</dict>
+</plist>

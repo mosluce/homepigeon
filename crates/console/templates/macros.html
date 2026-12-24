@@ -9,7 +9,7 @@
 {% endmacro %}
 
 {% macro part(p) %}
-<li class="{{ p.level }}"><span class="level">{% if p.level == "ok" %}正常{% elif p.level == "bad" %}異常{% elif p.level == "busy" %}進行中{% else %}未啟用{% endif %}</span>
+<li class="{{ p.level }}"><span class="level">{% if p.level == "ok" %}正常{% elif p.level == "bad" %}異常{% elif p.level == "busy" %}進行中{% elif p.level == "note" %}提醒{% else %}未啟用{% endif %}</span>
 <strong>{{ p.name }}</strong>　{{ p.text }}
 {% if !p.hint.is_empty() %}<br><span class="muted">{{ p.hint }}</span>{% endif %}</li>
 {% endmacro %}

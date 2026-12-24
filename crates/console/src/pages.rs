@@ -7,7 +7,7 @@ use std::{
 
 use askama::Template;
 use axum::{
-    Extension,
+    Extension, Json,
     extract::{Query, State},
     http::{HeaderMap, StatusCode},
     response::{Html, IntoResponse, Redirect, Response},
@@ -16,11 +16,11 @@ use homepigeon_broker::{Push, show_input, visible};
 use homepigeon_channel_line::link::LinkState;
 use homepigeon_core::{agent::AgentError, tunnel::TunnelStatus};
 use homepigeon_engine::{
-    AgentState, AutostartState, DirReport, Download, Engine, Folders, LineState, Overview,
+    AgentState, AutostartState, DirReport, Download, Engine, Finding, Folders, LineState, Overview,
     PublicKind, PublicState, Refused, Step,
 };
 use homepigeon_store::{ApprovalState, PairingStatus, RunDetails, RunRecord, RunState};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Shared,
@@ -35,7 +35,7 @@ const PAGE: u32 = 30;
 /// One line of the status.
 struct Part {
     name: &'static str,
-    /// `ok`, `busy`, `bad` or `off`.
+    /// `ok`, `busy`, `bad`, `note` or `off`.
     level: &'static str,
     text: String,
     /// What to do about it.
@@ -67,6 +67,15 @@ struct Forms {
 impl Forms {
     fn agent(&self) -> Part {
         agent_part(&self.o.agent)
+    }
+
+    fn environment(&self) -> Vec<Part> {
+        environment_parts(&self.o)
+    }
+
+    /// Whether the first step can end.
+    fn may_continue(&self) -> bool {
+        self.o.environment.allows(&self.o.agent)
     }
 
     fn public(&self) -> Vec<Part> {
@@ -166,7 +175,7 @@ fn agent_part(state: &AgentState) -> Part {
             ),
             AgentError::NotSignedIn => bad(
                 "Claude Code 尚未登入".into(),
-                "請在終端機執行 claude 並完成登入，再按「重新檢查」。homepigeon 不會經手登入資料。",
+                "請開啟 Claude Code 並完成登入，再按「重新檢查」。homepigeon 不會經手登入資料。",
             ),
             AgentError::Failed(reason) => bad(
                 "無法檢查 Claude Code".into(),
@@ -177,6 +186,39 @@ fn agent_part(state: &AgentState) -> Part {
             }
         },
     }
+}
+
+/// A `need` has to be met; the others only get a note.
+fn environment_parts(o: &Overview) -> Vec<Part> {
+    let part = |name, finding: &Finding, fine: &str, need: bool| match finding {
+        Finding::Checking => Part::new(name, "busy", "檢查中"),
+        Finding::Fine => Part::new(name, "ok", fine),
+        Finding::Problem(problem) if need => Part::new(name, "bad", problem.clone()),
+        Finding::Problem(problem) => Part::new(name, "note", problem.clone()),
+    };
+    let e = &o.environment;
+    let mut parts = Vec::new();
+    // Only worth mentioning if it is wrong.
+    if matches!(e.place, Finding::Problem(_)) {
+        parts.push(part("安裝位置", &e.place, "", true));
+    }
+    parts.push(Part {
+        name: "Claude Code",
+        ..agent_part(&o.agent)
+    });
+    parts.push(
+        part("金鑰儲存區", &e.secrets, "可以使用", false)
+            .hint("LINE 憑證會存在系統的金鑰儲存區。如果系統詢問是否允許存取，請選擇允許。"),
+    );
+    parts.push(part("連線到 LINE", &e.line, "可以連線", false));
+    parts.push(part("接收訊息的連接埠", &e.port, "可以使用", false));
+    parts.push(match e.cloudflared {
+        None => Part::new("cloudflared", "busy", "檢查中"),
+        Some(true) => Part::new("cloudflared", "ok", "已安裝"),
+        Some(false) => Part::new("cloudflared", "note", "尚未安裝")
+            .hint("不需要現在處理。設定公開網址時，可以同意由 homepigeon 下載。"),
+    });
+    parts
 }
 
 fn public_parts(o: &Overview) -> Vec<Part> {
@@ -269,6 +311,47 @@ fn all_parts(o: &Overview) -> Vec<Part> {
         );
     }
     parts
+}
+
+/// For the icon of the desktop app. Holds nothing from the messages.
+#[derive(Serialize)]
+pub struct AppState {
+    /// `setup`, `attention`, `busy` or `ok`.
+    level: &'static str,
+    text: String,
+}
+
+fn app_state(o: &Overview) -> AppState {
+    let state = |level, text: String| AppState { level, text };
+    if let Finding::Problem(_) = o.environment.place {
+        return state("attention", "請先移到「應用程式」再開啟".into());
+    }
+    if o.next_step().is_some() {
+        return state("setup", "需要完成設定".into());
+    }
+    if !o.approvals.is_empty() {
+        return state("attention", "有操作等待你決定".into());
+    }
+    let parts = all_parts(o);
+    if let Some(part) = parts.iter().find(|part| part.level == "bad") {
+        return state("attention", format!("{}需要處理", part.name));
+    }
+    if parts.iter().any(|part| part.level == "busy") {
+        return state("busy", "連線中".into());
+    }
+    state(
+        "ok",
+        if o.running.is_some() {
+            "正在處理訊息"
+        } else {
+            "已連線"
+        }
+        .into(),
+    )
+}
+
+pub async fn app(State(shared): Console) -> Result<Json<AppState>, Failed> {
+    Ok(Json(app_state(&shared.engine.overview().await?)))
 }
 
 fn megabytes(bytes: u64) -> String {
@@ -476,15 +559,18 @@ pub async fn setup(
 ) -> Result<Response, Failed> {
     let o = shared.engine.overview().await?;
     let next = o.next_step();
+    if next == Some(Step::Environment) {
+        shared.engine.begin_environment_check();
+    }
     let name = |step| match step {
-        Step::Agent => ("agent", "Agent"),
+        Step::Environment => ("environment", "檢查環境"),
         Step::WorkingDir => ("working-dir", "工作目錄"),
         Step::Line => ("line", "LINE 憑證"),
         Step::Public => ("public", "公開網址"),
         Step::Pairing => ("pairing", "配對"),
     };
     let steps = [
-        Step::Agent,
+        Step::Environment,
         Step::WorkingDir,
         Step::Line,
         Step::Public,

@@ -10,7 +10,7 @@ use anyhow::Context;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LockError {
-    #[error("the broker is already running with this data directory")]
+    #[error("homepigeon is already running with this data directory")]
     AlreadyRunning,
     #[error("could not lock the data directory")]
     Io(#[from] io::Error),
@@ -45,12 +45,22 @@ impl DataDir {
         self.0.join("logs")
     }
 
+    /// Held by the broker.
     pub fn lock(&self) -> Result<File, LockError> {
+        self.lock_file("broker.lock")
+    }
+
+    /// Held by the desktop app.
+    pub fn lock_app(&self) -> Result<File, LockError> {
+        self.lock_file("app.lock")
+    }
+
+    fn lock_file(&self, name: &str) -> Result<File, LockError> {
         let file = File::options()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(self.0.join("broker.lock"))?;
+            .open(self.0.join(name))?;
         match file.try_lock() {
             Ok(()) => Ok(file),
             Err(TryLockError::WouldBlock) => Err(LockError::AlreadyRunning),

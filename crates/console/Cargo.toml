@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 askama.workspace = true
-axum = { workspace = true, features = ["form", "query"] }
+axum = { workspace = true, features = ["form", "json", "query"] }
 getrandom.workspace = true
 homepigeon-broker.workspace = true
 homepigeon-channel-line.workspace = true

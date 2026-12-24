@@ -11,7 +11,7 @@
 <section><h2>公開網址</h2>{% include "forms/public.html" %}</section>
 <section><h2>配對</h2>{% include "forms/pairing.html" %}</section>
 <section><h2>自動啟動</h2>
-<p>開啟後，每次<strong>登入這台電腦</strong>時會在背景啟動 homepigeon，不需要開著終端機。開機後還沒登入時不會執行。</p>
+<p>開啟後，每次<strong>登入這台電腦</strong>時會在背景啟動 homepigeon。開機後還沒登入時不會執行。</p>
 {% if !autostart_problem.is_empty() %}<p class="flash bad" role="status">{{ autostart_problem }}</p>{% endif %}
 {% match autostart %}{% when AutostartState::On %}<p>目前：<strong>已開啟</strong></p>
 {% when AutostartState::Off %}<p>目前：<strong>已關閉</strong></p>

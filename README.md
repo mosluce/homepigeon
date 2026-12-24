@@ -2,7 +2,7 @@
 
 在自己的電腦上，用自己已登入的 AI agent CLI，從 LINE 等訊息通道與它對話。
 
-> 狀態：開發初期。已在 macOS 上以真實的 LINE 官方帳號完成對話與權限核准，尚未在其他平台實測，也還沒有可下載的版本。第一個 change 見 [`openspec/changes/add-line-claude-mvp/`](openspec/changes/add-line-claude-mvp/)。
+> 狀態：開發初期。已在 macOS 上以真實的 LINE 官方帳號完成對話與權限核准，尚未在其他平台實測，也還沒有公開的版本。規格見 [`openspec/changes/`](openspec/changes/)。
 
 - 技術棧：Rust，單一執行檔，支援 Windows、Linux、macOS
 - MVP：LINE 一對一聊天 + Claude Code + cloudflared tunnel
@@ -21,6 +21,7 @@
 ```sh
 cargo run -- run                  # 啟動 broker，Ctrl-C 結束
 cargo run -- open                 # 在另一個終端機開啟主控台
+cargo build && cargo run --bin homepigeon-app   # 改用選單列圖示（macOS、Windows）
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check

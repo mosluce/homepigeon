@@ -1,0 +1,15 @@
+<p>先確認 homepigeon 需要的東西都準備好了。這裡只做檢查，不會變更你的電腦。</p>
+<div id="environment-live" data-live>
+<ul class="parts">{% for part in f.environment() %}{% call macros::part(part) %}{% endcall %}{% endfor %}</ul>
+<form method="post" action="environment"><div class="row">
+<button name="action" value="continue"{% if !f.may_continue() %} disabled{% endif %}>繼續</button>
+<button class="plain" name="action" value="check">重新檢查</button>
+</div></form>
+{% if !f.may_continue() %}<p class="muted">處理完標示為「異常」的項目，再按「重新檢查」就能繼續。</p>{% endif %}
+</div>
+<p class="muted">homepigeon 使用你自己安裝並登入的 Claude Code。<a href="https://code.claude.com/docs/en/setup" target="_blank" rel="noreferrer">官方安裝說明</a></p>
+<details{% if f.flash.error %} open{% endif %}><summary>Claude Code 裝在其他位置</summary>
+<form method="post" action="agent">
+<label>claude 執行檔的絕對路徑<input type="text" name="program" required value="{% if f.flash.input.is_empty() %}{{ f.o.agent_program.as_deref().unwrap_or_default() }}{% else %}{{ f.flash.input }}{% endif %}"></label>
+<button>檢查並使用</button>
+</form></details>
