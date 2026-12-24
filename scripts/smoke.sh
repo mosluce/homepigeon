@@ -13,7 +13,9 @@ for _ in $(seq 60); do
   [ -f "$dir/data/console.json" ] && break
   sleep 0.5
 done
-"$program" --data-dir "$dir/data" open --print | grep -q "/login?link=" || { cat "$dir/output"; exit 1; }
+# Not through a pipe, which `grep -q` closes before everything is written.
+link=$("$program" --data-dir "$dir/data" open --print) || { cat "$dir/output"; exit 1; }
+[[ $link == *"/login?link="* ]]
 "$program" --data-dir "$dir/data" stop
 wait
 echo "ok: $program $version"

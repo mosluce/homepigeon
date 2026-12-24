@@ -389,6 +389,7 @@ impl Broker {
             .map(|session| session.id);
         let moved = had_session && resume.is_none();
 
+        let cancel = CancellationToken::new();
         let host = Arc::new(Host {
             store: self.store.clone(),
             run: run.id,
@@ -397,13 +398,14 @@ impl Broker {
             outbox: self.outbox.clone(),
             decided: self.decided.subscribe(),
             unanswered: AtomicUsize::new(0),
+            stop: stop.clone(),
+            cancel: cancel.clone(),
         });
         let request = RunRequest {
             prompt: run.prompt,
             working_dir,
             resume,
         };
-        let cancel = CancellationToken::new();
         // In a task of its own, so that a crash ends only this run.
         let mut task = tokio::spawn({
             let (agent, cancel, host) = (self.agent.clone(), cancel.clone(), host.clone());
@@ -485,6 +487,10 @@ struct Host {
     outbox: Arc<Notify>,
     decided: watch::Receiver<()>,
     unanswered: AtomicUsize,
+    /// The owner wants the run to end.
+    stop: CancellationToken,
+    /// The agent has been told to.
+    cancel: CancellationToken,
 }
 
 #[async_trait]
@@ -518,6 +524,10 @@ impl RunHost for Host {
         });
         if decision == Decision::TimedOut {
             self.unanswered.fetch_add(1, Ordering::Relaxed);
+        }
+        if self.stop.is_cancelled() {
+            // Otherwise the agent could finish with an answer to the refusal.
+            self.cancel.cancelled().await;
         }
         decision
     }

@@ -28,7 +28,8 @@ for _ in $(seq 60); do
   [ -f "$data/console.json" ] && break
   sleep 0.5
 done
-"$program" --data-dir "$data" open --print | grep -q "/login?link="
+link=$("$program" --data-dir "$data" open --print)
+[[ $link == *"/login?link="* ]]
 pgrep -f "$app/Contents/MacOS/homepigeon-app" > /dev/null
 "$program" --data-dir "$data" stop
 for _ in $(seq 40); do
