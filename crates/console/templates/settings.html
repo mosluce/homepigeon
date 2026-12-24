@@ -4,33 +4,85 @@
 {% block nav %}{% call macros::nav("settings") %}{% endcall %}{% endblock %}
 {% block content %}
 <h1>設定</h1>
-{% call macros::flash(f.flash) %}{% endcall %}
-<section><h2>Agent</h2>{% include "forms/agent.html" %}</section>
-<section><h2>工作目錄</h2>{% include "forms/working_dir.html" %}</section>
-<section><h2>LINE 官方帳號</h2>{% include "forms/line.html" %}</section>
-<section><h2>公開網址</h2>{% include "forms/public.html" %}</section>
-<section><h2>配對</h2>{% include "forms/pairing.html" %}</section>
-<section><h2>聊天室選單</h2>
-<p>在 LINE 聊天室下方顯示新對話、停止與狀態按鈕，不必打指令。</p>
-<p><a href="rich-menu">設定聊天室選單</a></p></section>
-<section><h2>自動啟動</h2>
-<p>開啟後，每次<strong>登入這台電腦</strong>時會在背景啟動 homepigeon。開機後還沒登入時不會執行。</p>
-{% if !autostart_problem.is_empty() %}<p class="flash bad" role="status">{{ autostart_problem }}</p>{% endif %}
-{% match autostart %}{% when AutostartState::On %}<p>目前：<strong>已開啟</strong></p>
-{% when AutostartState::Off %}<p>目前：<strong>已關閉</strong></p>
-{% when AutostartState::Other %}<p>目前：<strong>會啟動另一份 homepigeon</strong>，或使用不同的資料目錄。可以改為啟動現在這一份。</p>{% endmatch %}
-<form method="post" action="autostart"><div class="row">
-{% if autostart != AutostartState::On %}<button name="autostart" value="on">{% if autostart == AutostartState::Other %}改用這一份{% else %}開啟自動啟動{% endif %}</button>{% endif %}
-{% if autostart != AutostartState::Off %}<button class="plain" name="autostart" value="off">關閉自動啟動</button>{% endif %}
-</div></form>
-<p class="muted">啟動的程式：<code>{{ program }}</code>。移動檔案後需要重新開啟。如果在系統的登入項目裡停用了它，這裡仍會顯示已開啟。</p>
-</section>
-<section><h2>主動通知</h2>
-<p>預設只用免費的回覆訊息。開啟後會主動傳送訊息，<strong>會消耗官方帳號的訊息額度</strong>，超過方案額度可能產生費用或無法傳送。</p>
-<form method="post" action="push">
-<label class="check"><input type="radio" name="push" value="off"{% if f.push_is("off") %} checked{% endif %}>關閉</label>
-<label class="check"><input type="radio" name="push" value="approvals"{% if f.push_is("approvals") %} checked{% endif %}>只通知權限請求</label>
-<label class="check"><input type="radio" name="push" value="approvals_and_results"{% if f.push_is("approvals_and_results") %} checked{% endif %}>通知權限請求與完成的結果</label>
-<button>儲存</button>
-</form></section>
+{% if f.flash.item.is_empty() %}{% call macros::flash(f.flash) %}{% endcall %}{% endif %}
+
+<h2>一般</h2>
+<div class="items card">
+<div class="item" id="working-dir">
+<details{% if open == "working-dir" %} open{% endif %}><summary>{% let now = f.value("working-dir") %}<span class="what"><strong>工作目錄</strong><small id="working-dir-now" data-live><span class="{{ now.0 }}">{{ now.1 }}</span></small></span><span class="change" aria-hidden="true">更換</span></summary>
+<div class="body">{% if open == "working-dir" %}{% call macros::result(f.flash, "working-dir") %}{% endcall %}{% endif %}
+{% include "forms/working_dir.html" %}</div></details>
+{% if open != "working-dir" %}{% call macros::result(f.flash, "working-dir") %}{% endcall %}{% endif %}
+</div>
+<div class="item" id="public">
+<details{% if open == "public" %} open{% endif %}><summary>{% let now = f.value("public") %}<span class="what"><strong>公開網址</strong><small id="public-now" data-live><span class="{{ now.0 }}">{{ now.1 }}</span></small></span><span class="change" aria-hidden="true">變更</span></summary>
+<div class="body">{% if open == "public" %}{% call macros::result(f.flash, "public") %}{% endcall %}{% endif %}
+{% include "forms/public.html" %}</div></details>
+{% if open != "public" %}{% call macros::result(f.flash, "public") %}{% endcall %}{% endif %}
+</div>
+<div class="item" id="autostart">
+{% if !autostart_problem.is_empty() %}
+<div class="line"><span class="what"><strong>自動啟動</strong><small><span class="bad">無法取得狀態：{{ autostart_problem }}</span></small></span></div>
+<form class="row" method="post" action="autostart"><button class="plain" name="autostart" value="on">開啟自動啟動</button><button class="plain" name="autostart" value="off">關閉自動啟動</button></form>
+{% else if autostart == AutostartState::Other %}
+<div class="line"><span class="what"><strong>自動啟動</strong><small><span class="todo">會啟動另一份 homepigeon，或使用不同的資料目錄</span></small></span></div>
+<form class="row" method="post" action="autostart"><button name="autostart" value="on">改用這一份</button><button class="plain" name="autostart" value="off">關閉自動啟動</button></form>
+{% else %}
+<div class="line"><span class="what"><strong id="autostart-name">自動啟動</strong><small>每次登入這台電腦時，在背景啟動 homepigeon。開機後還沒登入時不會執行。</small></span>
+<form method="post" action="autostart">{% if autostart == AutostartState::On %}<button class="switch" role="switch" aria-checked="true" aria-labelledby="autostart-name" name="autostart" value="off"></button>{% else %}<button class="switch" role="switch" aria-checked="false" aria-labelledby="autostart-name" name="autostart" value="on"></button>{% endif %}</form></div>
+{% endif %}
+{% call macros::result(f.flash, "autostart") %}{% endcall %}
+{% if autostart_problem.is_empty() && autostart != AutostartState::Off %}<p class="muted">啟動的程式：<code>{{ program }}</code>。移動檔案後需要重新開啟。如果在系統的登入項目裡停用了它，這裡仍會顯示已開啟。</p>{% endif %}
+</div>
+</div>
+
+<h2>Agents</h2>
+<div class="items card" id="agent">
+{% if f.o.agent_kind.is_some() %}
+<div class="item">
+<details{% if open == "agent" %} open{% endif %}><summary>{% let now = f.value("agent") %}<span class="what"><strong>{{ f.agent_name() }}</strong> <span class="used">使用中</span><small id="agent-now" data-live><span class="{{ now.0 }}">{{ now.1 }}</span></small></span><span class="change" aria-hidden="true">查看</span></summary>
+<div class="body">{% if open == "agent" %}{% call macros::result(f.flash, "agent") %}{% endcall %}{% endif %}
+{% include "forms/agent.html" %}</div></details>
+{% if open != "agent" %}{% call macros::result(f.flash, "agent") %}{% endcall %}{% endif %}
+</div>
+{% else %}{% call macros::result(f.flash, "agent") %}{% endcall %}{% endif %}
+{% for (kind, maker) in f.agents() %}{% if f.o.agent_kind != Some(*kind) %}
+<div class="item">
+<details><summary><span class="what"><strong>{{ kind.name() }}</strong><small>{{ maker }}</small></span><span class="change" aria-hidden="true">{% if f.o.agent_kind.is_some() %}改用{% else %}使用{% endif %}</span></summary>
+<div class="body"><p>之後的訊息會開始新的對話。還沒安裝或登入時，會接著顯示要怎麼完成。</p>
+<form method="post" action="choose-agent"><button name="kind" value="{{ kind.as_str() }}">{% if f.o.agent_kind.is_some() %}改用{% else %}使用{% endif %} {{ kind.name() }}</button></form></div></details>
+</div>
+{% endif %}{% endfor %}
+</div>
+
+<h2>LINE</h2>
+<div class="items card">
+<div class="item" id="line">
+<details{% if open == "line" %} open{% endif %}><summary>{% let now = f.value("line") %}<span class="what"><strong>憑證</strong><small id="line-now" data-live><span class="{{ now.0 }}">{{ now.1 }}</span></small></span><span class="change" aria-hidden="true">更換</span></summary>
+<div class="body">{% if open == "line" %}{% call macros::result(f.flash, "line") %}{% endcall %}{% endif %}
+{% include "forms/line.html" %}</div></details>
+{% if open != "line" %}{% call macros::result(f.flash, "line") %}{% endcall %}{% endif %}
+</div>
+<div class="item" id="pairing">
+<details{% if open == "pairing" %} open{% endif %}><summary>{% let now = f.value("pairing") %}<span class="what"><strong>配對</strong><small id="pairing-now" data-live><span class="{{ now.0 }}">{{ now.1 }}</span></small></span><span class="change" aria-hidden="true">變更</span></summary>
+<div class="body">{% if open == "pairing" %}{% call macros::result(f.flash, "pairing") %}{% endcall %}{% endif %}
+{% include "forms/pairing.html" %}</div></details>
+{% if open != "pairing" %}{% call macros::result(f.flash, "pairing") %}{% endcall %}{% endif %}
+</div>
+<div class="item" id="rich-menu">
+{# Asks LINE, so the script loads it once after the rest of the page. #}
+<div data-load="rich-menu-row"><div class="line"><span class="what"><strong>圖文選單</strong><small data-loading="查詢中…">在 LINE 聊天室下方顯示新對話、停止與狀態按鈕</small></span><a href="rich-menu">查看與變更</a></div></div>
+{% call macros::result(f.flash, "rich-menu") %}{% endcall %}
+</div>
+<div class="item" id="push">
+<form class="line" method="post" action="push"><span class="what"><strong id="push-name">主動通知</strong><small>預設只用免費的回覆訊息。開啟後會<strong>消耗官方帳號的訊息額度</strong>，超過方案額度可能產生費用或無法傳送。</small></span>
+<span class="row"><select name="push" aria-labelledby="push-name">
+<option value="off"{% if f.push_is("off") %} selected{% endif %}>關閉</option>
+<option value="approvals"{% if f.push_is("approvals") %} selected{% endif %}>只通知權限請求</option>
+<option value="approvals_and_results"{% if f.push_is("approvals_and_results") %} selected{% endif %}>通知權限請求與結果</option>
+</select><button data-changed>儲存</button></span></form>
+{% call macros::result(f.flash, "push") %}{% endcall %}
+{% if f.o.push_quota_exhausted %}<p class="flash bad">官方帳號的訊息額度已用完。結果仍會保留，在 LINE 點「查看結果」或傳送任何訊息即可取得。</p>{% endif %}
+</div>
+</div>
 {% endblock %}

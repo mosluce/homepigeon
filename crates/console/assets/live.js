@@ -22,7 +22,11 @@ async function update() {
     // Do not take away what the owner is typing or has selected.
     if (part.contains(document.activeElement) && document.activeElement.matches("input")) continue;
     if (part.contains(getSelection().anchorNode) && !getSelection().isCollapsed) continue;
+    const link = part.contains(document.activeElement) && document.activeElement.getAttribute("href");
     part.innerHTML = fresh.innerHTML;
+    // Someone who uses the keyboard goes on from the same link.
+    const same = link && [...part.querySelectorAll("a")].find((a) => a.getAttribute("href") === link);
+    if (same) same.focus({ preventScroll: true });
     // A click meant for what was here before must not allow something else.
     if (part.querySelector("button")) {
       part.inert = true;
@@ -42,9 +46,51 @@ async function loop() {
 }
 setTimeout(loop, 400);
 
+// Loaded once, and not again with the rest, because it asks another service.
+async function load(part) {
+  const note = part.querySelector("[data-loading]");
+  if (note) note.textContent = note.dataset.loading;
+  try {
+    const response = await fetch(part.dataset.load, { headers: { "X-Live": "1" } });
+    if (!response.ok) throw new Error(response.status);
+    part.innerHTML = await response.text();
+  } catch {
+    // The link to its own page is still there.
+    if (note) note.textContent = "無法取得狀態";
+  }
+}
+document.querySelectorAll("[data-load]").forEach(load);
+
+// Start where something has to be corrected. Going to the part named in the address takes the
+// focus away, so this comes after it.
+addEventListener("load", () => document.querySelector("[aria-invalid]")?.focus());
+
+// Nothing to save before something is different.
+for (const button of document.querySelectorAll("[data-changed]")) {
+  const select = button.form.querySelector("select");
+  const show = () => (button.hidden = select.selectedOptions[0].defaultSelected);
+  select.addEventListener("change", show);
+  show();
+}
+
 document.addEventListener("click", async (event) => {
-  const button = event.target.closest("[data-copy]");
+  const button = event.target.closest("button");
   if (!button) return;
-  await navigator.clipboard.writeText(button.dataset.copy);
-  button.textContent = "已複製";
+  const { copy, reveal, conceal, again } = button.dataset;
+  if (copy !== undefined) {
+    await navigator.clipboard.writeText(copy);
+    button.textContent = "已複製";
+  } else if (reveal !== undefined) {
+    const part = document.getElementById(reveal);
+    part.hidden = false;
+    part.focus();
+  } else if (conceal !== undefined) {
+    document.getElementById(conceal).hidden = true;
+    document.querySelector(`[data-reveal="${conceal}"]`).focus();
+  } else if (again !== undefined) {
+    const part = button.closest("[data-load]");
+    button.disabled = true;
+    await load(part);
+    part.querySelector("button, a")?.focus();
+  }
 });

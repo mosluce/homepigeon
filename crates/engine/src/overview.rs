@@ -75,6 +75,13 @@ impl Overview {
         .into_iter()
         .find_map(|(step, done)| (!done).then_some(step))
     }
+
+    /// Whether the owner is still in the first setup. Pairing ends it. What is
+    /// missing after a later change, such as LINE reaching a new URL, is
+    /// trouble with that setting and does not lead through the setup again.
+    pub fn in_setup(&self) -> bool {
+        !self.paired && self.next_step().is_some()
+    }
 }
 
 impl Engine {
