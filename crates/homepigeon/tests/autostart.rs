@@ -3,7 +3,6 @@
 //! `cargo test -p homepigeon --test autostart -- --ignored`
 
 use std::{
-    fs,
     path::Path,
     process::{Command, Stdio},
     thread,
@@ -34,7 +33,7 @@ fn succeeds(program: &str, arguments: &[&str]) -> bool {
 #[cfg(target_os = "macos")]
 mod system {
     use super::*;
-    use std::os::unix::fs::MetadataExt;
+    use std::{fs, os::unix::fs::MetadataExt};
 
     const LABEL: &str = "io.github.mosluce.homepigeon";
 
@@ -66,7 +65,7 @@ mod system {
 #[cfg(target_os = "linux")]
 mod system {
     use super::*;
-    use std::os::unix::fs::MetadataExt;
+    use std::{fs, os::unix::fs::MetadataExt};
 
     pub fn is_installed() -> bool {
         let units = std::env::home_dir().unwrap().join(".config/systemd/user");
