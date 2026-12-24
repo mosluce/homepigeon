@@ -13,5 +13,6 @@
 
 - 只支援 LINE 一對一聊天的文字訊息
 - 電腦休眠或關機時收不到訊息
+- 聊天室選單還沒有在已有 LINE Official Account Manager 選單的帳號上試過；這種帳號啟用前請先看主控台的說明
 - Codex 還沒有以真正登入的帳號從 LINE 完整使用過
 - Windows 與 Linux 只經過自動測試，還沒有以真實的 agent 與 LINE 完整使用過

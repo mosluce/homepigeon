@@ -1400,7 +1400,7 @@ dependencies = [
 
 [[package]]
 name = "homepigeon"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1429,7 +1429,7 @@ dependencies = [
 
 [[package]]
 name = "homepigeon-agent-claude"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "homepigeon-core",
@@ -1445,7 +1445,7 @@ dependencies = [
 
 [[package]]
 name = "homepigeon-agent-codex"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1460,7 +1460,7 @@ dependencies = [
 
 [[package]]
 name = "homepigeon-autostart"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "tempfile",
  "windows-registry",
@@ -1468,7 +1468,7 @@ dependencies = [
 
 [[package]]
 name = "homepigeon-broker"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "homepigeon-core",
@@ -1483,7 +1483,7 @@ dependencies = [
 
 [[package]]
 name = "homepigeon-channel-line"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1507,7 +1507,7 @@ dependencies = [
 
 [[package]]
 name = "homepigeon-console"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "askama",
  "async-trait",
@@ -1535,7 +1535,7 @@ dependencies = [
 
 [[package]]
 name = "homepigeon-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "homepigeon-core",
@@ -1546,7 +1546,7 @@ dependencies = [
 
 [[package]]
 name = "homepigeon-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -1569,7 +1569,7 @@ dependencies = [
 
 [[package]]
 name = "homepigeon-process"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "process-wrap",
  "sysinfo",
@@ -1580,7 +1580,7 @@ dependencies = [
 
 [[package]]
 name = "homepigeon-store"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "getrandom 0.4.4",
@@ -1596,7 +1596,7 @@ dependencies = [
 
 [[package]]
 name = "homepigeon-tunnel"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "axum",
