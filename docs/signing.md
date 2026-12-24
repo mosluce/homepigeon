@@ -30,5 +30,3 @@ gh secret set NOTARY_ISSUER_ID
 spctl --assess --verbose --type open --context context:primary-signature homepigeon-*.dmg
 # 應顯示 accepted、source=Notarized Developer ID
 ```
-
-第一個簽章的版本發佈前，更新 `docs/install.md`、`packaging/release-notes.md` 中「沒有程式碼簽章」與「強制打開」的說明（Windows 仍沒有簽章），並寫進 `CHANGELOG.md`。
