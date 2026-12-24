@@ -70,15 +70,27 @@ mod unix {
 
     #[cfg(test)]
     mod tests {
-        use std::{fs, os::unix::fs::PermissionsExt, time::Instant};
+        use std::time::Instant;
 
         use super::*;
 
         fn shell(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("shell");
-            fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
-            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+            // Written by another process. If this one had the file open while
+            // another test starts a program, that program would keep it open
+            // for a moment, and Linux refuses to run a file being written.
+            let written = Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$2\" && chmod 755 \"$2\"",
+                    "sh",
+                    body,
+                ])
+                .arg(&file)
+                .status()
+                .unwrap();
+            assert!(written.success());
             (dir, file)
         }
 
