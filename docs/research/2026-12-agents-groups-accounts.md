@@ -1,4 +1,4 @@
-# 前期研究：更多 agent、多 agent 沙箱、LINE 群組、多個 LINE OA
+# 前期研究：更多 agent、多 agent 沙箱、群組與 Discord 多人共用、多個 LINE OA
 
 查閱日期：2026-12-24。這是研究紀錄，不是規格，也還沒有任何實作。條款部分是我們對公開文件的解讀，不是法律意見。
 
@@ -11,14 +11,14 @@
 | 多個 LINE OA | 可行 | 中 | 資料庫與設定都假設只有一個帳號 |
 | 多 agent、各自沙箱 | 可行，沙箱強度依平台而異 | 中到大 | Windows 的隔離最弱；登入狀態要能在沙箱內使用 |
 | 其他 agent | 可行，共用一個 ACP adapter | 中 | Grok 與 Muse 的訂閱條款還沒確認 |
-| LINE 群組 | 技術可行 | 中 | 其他成員看得到輸出，也能影響 agent |
+| 多人共用（Discord 伺服器、LINE 群組） | 可行 | 大 | 帳號條款；成員等於共用 agent 能碰到的一切 |
 
 建議順序：
 
 1. **多個 LINE OA，同時把「agent 設定檔」放進資料模型。** 兩者都要改同一批資料表，一起做只需遷移一次。
 2. **每個 agent 設定檔有自己的工作目錄與沙箱。**
 3. **通用 ACP adapter，先接 Antigravity（Gemini）**，再接 Grok。Muse 走它自己的協定，放最後。
-4. **LINE 群組**，只有擁有者能觸發與核准。它依賴前面的沙箱，風險也最高。
+4. **多人共用，先做 Discord 伺服器，再做 LINE 群組。** 它依賴前面的沙箱與設定檔，風險也最高。
 
 ## 1. 其他 agent
 
@@ -89,7 +89,7 @@
 
 ### 同時執行
 
-目前全域一次只跑一個工作（`runs_one_running`）。建議初期**可以有多個 agent，但仍依序執行**：官方說明訂閱額度以一般的個人使用為前提，而 [compliance.md](../compliance.md) 的詢問信草稿也寫明是依序執行。要改成並行，應先更新並寄出詢問信。
+目前全域一次只跑一個工作（`runs_one_running`）。建議初期**可以有多個 agent，但仍依序執行**：官方說明訂閱額度以一般的個人使用為前提，而 [compliance.md](../compliance.md) 的詢問信草稿也寫明是依序執行。要改成並行，應先更新並寄出詢問信。多人共用時大家會排同一個隊伍，需要顯示前面還有幾個工作。
 
 ### 要先實測
 
@@ -97,39 +97,83 @@
 2. macOS 上，外層沙箱與 agent 內建沙箱能否並存。若不能，只能擇一（推論：可能衝突）。
 3. Windows 沒有可靠方案時，主控台要直接寫「此 agent 沒有沙箱」，不能只顯示已啟用。
 
-## 3. LINE 群組
+## 3. 多人共用：Discord 伺服器與 LINE 群組
 
-### 平台規則
+方向（2026-12-24 由使用者決定）：像 Hermes 和 OpenClaw 在 Discord 伺服器裡那樣，**讓其他成員也能使用**，不是只有擁有者。
 
-來源：[群組說明](https://developers.line.biz/en/docs/messaging-api/group-chats/)、[接收訊息](https://developers.line.biz/en/docs/messaging-api/receiving-messages/)、[API 參考](https://developers.line.biz/en/reference/messaging-api/)、[計費](https://developers.line.biz/en/docs/messaging-api/pricing/)。
+### 同類產品的做法
+
+| | [Hermes](https://hermesagent.com/docs/user-guide/messaging/discord) | [OpenClaw](https://docs.openclaw.ai/channels/groups) |
+|---|---|---|
+| 誰能用 | 允許的使用者或 Discord 身分組；沒設定就拒絕 | 預設為 allowlist，沒列入就擋下 |
+| 何時回應 | 預設要提到 bot | 預設要提到 bot；沒提到的訊息只當上下文 |
+| 對話 | 預設頻道內每人一份，討論串另外分開 | 預設每個群組一份 |
+| 管理者 | [可分管理者與一般使用者](https://hermesagent.com/docs/user-guide/messaging)，並限制誰能核准 | 有 operator 角色，但說明那不是隔離 |
+
+OpenClaw 的[信任模型](https://docs.openclaw.ai/gateway/security/trust-model)講得最直接：一個 gateway 只適合一個人，或彼此信任的團隊；能傳訊息給 agent 的人，就共用它的工具權限。這個限制對我們同樣成立。
+
+### 條款：Claude 訂閱不適合多人共用
+
+- [Consumer Terms](https://www.anthropic.com/legal/consumer-terms) 規定不得讓他人使用你的帳號。
+- [Claude Code 說明](https://code.claude.com/docs/en/legal-and-compliance)寫明，不得以 Free、Pro、Max 或 Ultra 的憑證代使用者轉送請求。
+- 同一頁說明，客戶可以設定自己的 API key 供自己授權的使用者使用，前提是費用由 key 的擁有者負擔，且沒有轉售。
+- Antigravity 條款也禁止多人共用個人額度。Grok 與 Muse 未確認。
+
+因此建議：**多人共用的 agent 設定檔必須使用 API key；訂閱登入的設定檔只服務擁有者。**
+
+其他產品能接 Claude 訂閱，不代表多人共用符合條款。API key 由使用者在 agent 自己的設定裡完成，我們仍不經手。未確認：我們能否可靠判斷 agent 目前用的是訂閱還是 API key。
+
+### 平台差異
+
+| | Discord 伺服器 | LINE 群組 |
+|---|---|---|
+| 連線 | [Gateway](https://docs.discord.com/developers/events/gateway)，由本機主動連出，**不需要 tunnel 或公開網址** | Webhook，需要 tunnel |
+| 分開話題 | 頻道與討論串 | 沒有 |
+| 權限管理 | 可用身分組 | 只能逐一允許成員 |
+| 只給一人看的訊息 | [互動的回應可設為 ephemeral](https://docs.discord.com/developers/interactions/receiving-and-responding) | 沒有，要改用一對一聊天 |
+| 主動訊息費用 | 沒有按則計費（推論） | [依群組人數計費](https://developers.line.biz/en/docs/messaging-api/pricing/)，reply 不計 |
+| 多個 bot | 可以放多個 | [一個群組只能有一個 OA](https://developers.line.biz/en/docs/messaging-api/group-chats/) |
+
+Discord 在每一項都比較適合多人共用，所以建議先做。提到 bot 的訊息與私訊，不必開啟 Message Content Intent 也收得到內容；要讀頻道內其他訊息才需要，第一版可以不開。
+
+LINE 群組另外要注意：
 
 - 「允許加入群組」預設關閉，要在 LINE 後台打開。
-- **一個群組只能有一個 OA**，所以不能在同一個群組放多個 agent 的 OA。
-- 提到 bot 時，事件帶有 `mention.mentionees[].isSelf: true`，可以用來判斷是否在叫它。
-- 群組的 push 依人數計費：5 人的群組推一則算 5 則。reply 不計費。
+- 提到 bot 時，事件帶有 [`mention.mentionees[].isSelf: true`](https://developers.line.biz/en/docs/messaging-api/receiving-messages/)。
 - 載入動畫只支援一對一，群組要用文字表示「處理中」。
 
-### 風險
+### 角色（建議）
 
-- **所有成員都看得到輸出**，可能包含檔案內容與路徑。
-- **按鈕誰都能按**，每次都要核對按的人是不是擁有者。
-- **Prompt injection**：其他人的訊息若被帶進 prompt，就可能影響 agent。
-- **帳號共用**：讓其他成員使用擁有者的 Claude 額度，會碰到「不得讓他人使用帳號」的條款。
-- 其他成員的訊息若送給模型供應商，他們不一定知情。
+| 角色 | 可以做的事 |
+|---|---|
+| 擁有者 | 在本機主控台管理一切；啟用伺服器、頻道或群組 |
+| 核准者 | 同意或拒絕權限請求；預設只有擁有者 |
+| 成員 | 提到 bot 來對話，停止自己發起的工作 |
+| 其他人 | 不回應、不儲存、不送進 prompt |
 
-### 建議的第一版
+### 規則（建議）
 
-1. 只有擁有者能觸發，而且必須提到 bot；其他人的訊息不執行、不儲存、不送進 prompt。
-2. 群組要由擁有者逐一啟用；未啟用的群組不回應。
-3. 權限核准送到**擁有者的一對一聊天**，不在群組顯示。
-4. 結果盡量用 reply；過期時沿用「查看結果」按鈕，不自動 push。
-5. 群組使用獨立的對話，預設配唯讀或沙箱等級較高的設定檔。
+1. 伺服器、頻道與群組都要由擁有者逐一啟用，並指定一個 agent 設定檔。
+2. 多人共用的設定檔**一定要有沙箱**，工作目錄獨立，預設不能存取擁有者的個人檔案。沒有可靠沙箱的平台不開放。
+3. 每次按按鈕都核對按的人。權限請求要寫明是誰發起的；不提供「永遠允許」。
+4. 對話預設以討論串為單位，沒有討論串時每人一份，不共用整個頻道的內容。
+5. 需要核准的動作逾時就拒絕。
+6. 每人有用量上限，因為 API key 的費用由擁有者負擔。
+7. 加入時說明訊息會送到哪個模型供應商，讓成員知情。
 
-「讓群組成員一起用」不建議放進第一版。若要做，應改用以 API key 計費的 agent，並另訂規格。
+### 還是擋不住的風險
+
+- 成員能讓 agent 讀出它讀得到的任何內容，再貼到頻道。角色和核准都不是隔離，真正的界線是沙箱與工作目錄。
+- 成員貼上的內容可能含有惡意指令。核准能降低誤操作，但不能完全防止。
+- 因此只適合彼此信任的團隊，不適合公開伺服器。
 
 ### 對程式的影響
 
-`ChatKind::Group` 已存在，但 `channel-line` 的 `convert()` 會丟掉所有非一對一的事件，要加上 `groupId`、發送者與 mention 的解析。owner 檢查要套用到每個 postback。
+- 新增 `channel-discord` crate，以 Gateway 連線。目前的 `Channel` 介面（`run`、`reply`、`push`）沒有綁定 webhook，應可直接套用（推論）。
+- `owner` 之外新增成員與角色資料，依 channel、伺服器或群組分開。
+- `channel-line` 的 `convert()` 目前會丟掉所有非一對一的事件，要加上 `groupId`、發送者與 mention 的解析。
+- 工作紀錄要記下是誰發起的，`/stop` 與按鈕都要據此檢查。
+- 「只允許一位擁有者」寫在現有規格、`docs/security.md` 與 `docs/compliance.md`，都要一起修改；詢問信也要補上多人共用的情境。
 
 ## 4. 多個 LINE OA
 
@@ -156,15 +200,19 @@
 
 使用 quick tunnel 時，網址一變，每個 OA 的 webhook 都要更新。多個 OA 的使用者更適合固定網域。
 
+## 已決定
+
+- 2026-12-24：群組要讓其他成員也能使用，參考 Hermes 與 OpenClaw 在 Discord 伺服器的方式。
+
 ## 需要你決定
 
-1. 一個 OA 對應一個 agent，是否符合你的想像？還是要在同一個 OA 內切換？
-2. 群組是只給你自己在群組裡叫它，還是希望其他成員也能用？後者牽涉帳號條款，做法會很不同。
-3. Windows 沒有可靠沙箱時，要允許使用並清楚標示，還是不提供多 agent？
+1. 多人共用是否只限使用 API key 的 agent？建議是。
+2. 一個 OA 或 bot 對應一個 agent，還是在同一個聊天內切換？建議固定對應。
+3. Windows 沒有可靠沙箱時，擁有者自己用是否要開放多 agent？建議開放並清楚標示；多人共用則不開放。
 
 ## 還沒確認
 
 - xAI 服務條款與 Meta Subscription Terms 全文
 - 各 agent 的 ACP 或 session protocol 實際行為，需要安裝並登入後測試
 - 上面「要先實測」的三項沙箱問題
-- Anthropic 詢問信尚未寄出；若要做群組或並行，信的內容要先更新
+- Anthropic 詢問信尚未寄出；信的內容要先補上多人共用與並行的情境

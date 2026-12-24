@@ -13,7 +13,7 @@
 - [安裝、自動啟動、升級與移除](docs/install.md)
 - [設定 LINE 官方帳號與公開網址](docs/line.md)
 - [安全與隱私](docs/security.md)
-- [前期研究：更多 agent、沙箱、LINE 群組、多個 OA](docs/research/2026-12-agents-groups-accounts.md)
+- [前期研究：更多 agent、沙箱、多人共用、多個 OA](docs/research/2026-12-agents-groups-accounts.md)
 
 ## 開發
 
