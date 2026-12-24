@@ -7,7 +7,7 @@ use homepigeon_core::sensitive::Sensitive;
 use homepigeon_store::secrets::SecretName;
 use tokio::net::TcpListener;
 
-use crate::{AgentState, Engine, LineState, Refused, YES, lock};
+use crate::{Engine, LineState, Refused, YES, lock, platform::active_kind};
 
 /// The owner has seen the results.
 pub(crate) const CONFIRMED: &str = "environment_confirmed";
@@ -90,27 +90,25 @@ impl Environment {
         })
     }
 
-    pub fn is_done(&self, agent: &AgentState) -> bool {
-        matches!(agent, AgentState::Ready(_))
-            && self.place == Finding::Fine
-            && self.findings.iter().all(Finding::is_done)
+    pub fn is_done(&self, agent_ready: bool) -> bool {
+        agent_ready && self.place == Finding::Fine && self.findings.iter().all(Finding::is_done)
     }
 }
 
 impl Engine {
     /// Goes on with the check while the owner looks at it, one item after the
     /// other, until there is a problem. Changes nothing on the computer.
-    pub fn go_on_checking(self: &Arc<Self>) {
-        self.watch_agent();
+    pub async fn go_on_checking(self: &Arc<Self>) -> Result<(), Refused> {
+        self.watch_platforms();
+        let ready = self.is_agent_ready().await?;
         let next = {
             let mut environment = lock(&self.environment);
-            let ready = matches!(*self.agent.state.borrow(), AgentState::Ready(_));
             if !ready || environment.place != Finding::Fine {
-                return;
+                return Ok(());
             }
             environment.take_next()
         };
-        let Some(mut item) = next else { return };
+        let Some(mut item) = next else { return Ok(()) };
         let engine = self.clone();
         tokio::spawn(async move {
             loop {
@@ -123,6 +121,7 @@ impl Engine {
                 }
             }
         });
+        Ok(())
     }
 
     async fn pause(&self) {
@@ -132,25 +131,27 @@ impl Engine {
     }
 
     /// Checks again what stopped the check.
-    pub fn check_again(self: &Arc<Self>) {
-        if !matches!(*self.agent.state.borrow(), AgentState::Ready(_)) {
-            self.check_agent_soon();
-            return;
+    pub async fn check_again(self: &Arc<Self>) -> Result<(), Refused> {
+        if !self.is_agent_ready().await? {
+            if let Some(kind) = self.db(active_kind).await? {
+                self.check_soon(kind);
+            }
+            return Ok(());
         }
         if let Some((_, finding @ Finding::Problem(_))) = lock(&self.environment).current() {
             *finding = Finding::Waiting;
         }
-        self.go_on_checking();
+        self.go_on_checking().await
     }
 
     /// Leaves the current problem for later, if it is one that can wait.
-    pub fn skip_check(self: &Arc<Self>) {
+    pub async fn skip_check(self: &Arc<Self>) -> Result<(), Refused> {
         if let Some((_, finding)) = lock(&self.environment).current()
             && let Finding::Problem(problem) = finding
         {
             *finding = Finding::Skipped(std::mem::take(problem));
         }
-        self.go_on_checking();
+        self.go_on_checking().await
     }
 
     async fn check(&self, item: Item) -> Finding {
@@ -202,7 +203,8 @@ impl Engine {
 
     /// Ends this step of the setup.
     pub async fn confirm_environment(&self) -> Result<(), Refused> {
-        let done = lock(&self.environment).is_done(&self.agent.state.borrow());
+        let ready = self.is_agent_ready().await?;
+        let done = lock(&self.environment).is_done(ready);
         if !done {
             return Err(Refused::invalid("檢查還沒完成。"));
         }
@@ -225,8 +227,6 @@ fn on_disk_image(program: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use homepigeon_core::agent::AgentError;
-
     use super::*;
 
     #[test]
@@ -241,7 +241,7 @@ mod tests {
         assert_eq!(environment.take_next(), Some(Item::Line));
         environment.findings[1] = Finding::Fine;
         environment.findings[2] = Finding::Fine;
-        assert!(!environment.is_done(&AgentState::Problem(AgentError::NotSignedIn)));
+        assert!(environment.is_done(true) && !environment.is_done(false));
     }
 
     #[test]

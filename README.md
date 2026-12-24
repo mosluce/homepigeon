@@ -5,7 +5,7 @@
 > 狀態：開發初期。已在 macOS 上以真實的 LINE 官方帳號完成對話與權限核准，尚未在其他平台實測。目前的版本都是測試版本，見 [Releases](https://github.com/mosluce/homepigeon/releases) 與[變更紀錄](CHANGELOG.md)。規格見 [`openspec/specs/`](openspec/specs/)。
 
 - 技術棧：Rust，單一執行檔，支援 Windows、Linux、macOS
-- MVP：LINE 一對一聊天 + Claude Code 或 Codex + cloudflared tunnel
+- MVP：LINE 一對一聊天 + 一或多個使用 Claude Code 或 Codex 的 agent + cloudflared tunnel
 - 規格流程：OpenSpec（`openspec list`、`openspec validate --all --strict`）
 
 ## 文件

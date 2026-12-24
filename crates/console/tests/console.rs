@@ -221,6 +221,15 @@ impl Fixture {
         secrets: Result<Arc<dyn SecretStore>, SecretError>,
         tunnel: Arc<dyn Tunnel>,
     ) -> Self {
+        Self::with_agents([agent.clone(), agent], secrets, tunnel).await
+    }
+
+    /// Claude Code, and then Codex.
+    async fn with_agents(
+        agents: [Arc<dyn Agent>; 2],
+        secrets: Result<Arc<dyn SecretStore>, SecretError>,
+        tunnel: Arc<dyn Tunnel>,
+    ) -> Self {
         LazyLock::force(&LOG);
         let line = Arc::new(Mutex::new(Line {
             webhook: String::new(),
@@ -231,7 +240,7 @@ impl Fixture {
         let fakes = Fakes {
             line_api: start_line(line.clone()).await,
             secrets,
-            agent,
+            agents,
             tunnel,
         };
         let dir = tempfile::tempdir().unwrap();
@@ -298,6 +307,12 @@ impl Fixture {
     /// With every step of the setup done, for the user `me`.
     async fn ready(approval: Option<ApprovalRequest>) -> Self {
         let f = Self::new(approval, keychain()).await;
+        f.set_up().await;
+        f
+    }
+
+    async fn set_up(&self) {
+        let f = self;
         f.begin().await;
         let work = f.dir.path().to_str().unwrap().to_string();
         f.act("working-dir", &[("path", &work), ("confirmed", "yes")])
@@ -310,7 +325,18 @@ impl Fixture {
         f.act("public", &[("kind", "quick"), ("port", "0")]).await;
         f.wait_for("setup", "配對你的 LINE 帳號").await;
         f.pair("me").await;
-        f
+    }
+
+    /// Adds an agent that works in the data directory.
+    async fn add(&self, name: &str, kind: &str) -> String {
+        let work = self.dir.path().to_str().unwrap();
+        let form = [
+            ("name", name),
+            ("kind", kind),
+            ("path", work),
+            ("confirmed", "yes"),
+        ];
+        self.act("working-dir", &form).await
     }
 
     async fn pair(&self, user: &str) {
@@ -444,7 +470,7 @@ fn request(id: &str) -> ApprovalRequest {
     }
 }
 
-const PAGES: [&str; 11] = [
+const PAGES: [&str; 12] = [
     "",
     "setup",
     "status",
@@ -452,16 +478,19 @@ const PAGES: [&str; 11] = [
     "run?id=1",
     "settings",
     "folders",
+    "agent",
     "rich-menu",
     "style.css",
     "live.js",
     "nothing",
 ];
-const ACTIONS: [&str; 19] = [
+const ACTIONS: [&str; 21] = [
     "choose-agent",
     "sign-in",
     "environment",
-    "agent",
+    "platform",
+    "answer",
+    "remove-agent",
     "working-dir",
     "new-folder",
     "line",
@@ -701,7 +730,7 @@ async fn a_folder_is_chosen_without_typing_its_path() {
     let parent = f.dir.path().join(odd);
     let parent = parent.to_str().unwrap();
     assert_eq!(chosen(&page).replace("&#38;", "&"), parent);
-    let new = |name| [("parent", parent), ("name", name)];
+    let new = |name| [("parent", parent), ("folder", name)];
     let page = f.act("new-folder", &new("../outside")).await;
     assert!(page.contains("請填入資料夾名稱") && page.contains("value=\"../outside\""));
     assert!(!f.dir.path().join("outside").exists());
@@ -717,11 +746,15 @@ async fn a_folder_is_chosen_without_typing_its_path() {
     let made = made.to_str().unwrap();
     let page = f.act("working-dir", &[("path", made)]).await;
     assert!(page.contains("會自動執行"));
-    assert!(f.engine.overview().await.unwrap().working_dir.is_none());
+    assert!(f.engine.overview().await.unwrap().agent.is_none());
     f.act("working-dir", &[("path", made), ("confirmed", "yes")])
         .await;
-    let set = f.engine.overview().await.unwrap().working_dir;
-    assert_eq!(set.as_deref(), Some(made));
+    let set = f.engine.overview().await.unwrap().agent.unwrap();
+    assert_eq!(
+        (set.name.as_str(), set.kind.as_str()),
+        ("Claude Code", "claude")
+    );
+    assert_eq!(set.working_dir.to_str(), Some(made));
 }
 
 #[tokio::test]
@@ -980,8 +1013,11 @@ async fn nothing_is_checked_before_an_agent_is_chosen() {
     }
     f.page("settings").await;
     assert_eq!(*agent.probes.lock().unwrap(), 0);
-    let page = f.act("sign-in", &[("action", "start")]).await;
-    assert!(page.contains("請先選擇 agent"));
+    let page = f
+        .act("sign-in", &[("kind", "codex"), ("action", "start")])
+        .await;
+    assert!(page.contains("請先選擇或加入"));
+    assert_eq!(*agent.probes.lock().unwrap(), 0);
 
     // The choice can be taken back.
     f.act("choose-agent", &[("kind", "codex")]).await;
@@ -1014,18 +1050,25 @@ async fn the_setup_leads_through_the_installation_and_the_sign_in() {
     assert!(page.contains("value=\"start\"") && page.contains("claude auth login"));
     assert!(!page.contains("金鑰儲存區"));
 
-    let page = f.act("sign-in", &[("action", "start")]).await;
+    let page = f
+        .act("sign-in", &[("kind", "claude"), ("action", "start")])
+        .await;
     assert!(page.contains("請在瀏覽器完成登入") && page.contains("value=\"cancel\""));
     // A second click does not start a second one.
-    f.act("sign-in", &[("action", "start")]).await;
-    let page = f.act("sign-in", &[("action", "cancel")]).await;
+    f.act("sign-in", &[("kind", "claude"), ("action", "start")])
+        .await;
+    let page = f
+        .act("sign-in", &[("kind", "claude"), ("action", "cancel")])
+        .await;
     assert!(!page.contains("登入沒有完成"));
     f.wait_for("setup", "value=\"start\"").await;
 
-    f.act("sign-in", &[("action", "start")]).await;
+    f.act("sign-in", &[("kind", "claude"), ("action", "start")])
+        .await;
     agent.sign_in.send_replace(Some(false));
     f.wait_for("setup", "登入沒有完成").await;
-    f.act("sign-in", &[("action", "start")]).await;
+    f.act("sign-in", &[("kind", "claude"), ("action", "start")])
+        .await;
     agent.sign_in.send_replace(Some(true));
     f.wait_for("setup", "已登入").await;
     let page = f.finish_check().await;
@@ -1055,23 +1098,153 @@ async fn a_problem_that_can_wait_stops_the_check_until_it_is_skipped() {
 }
 
 #[tokio::test]
-async fn another_agent_starts_a_new_conversation() {
-    const NOTE: &str = "工作目錄或 agent 已變更";
-    let f = Fixture::ready(None).await;
-    f.say("me", "one").await;
-    f.reply_with("one").await;
-    let page = f.act("choose-agent", &[("kind", "codex")]).await;
-    assert!(!page.contains("配對你的 LINE 帳號"));
-    // It works already, so there is nothing to set up.
+async fn the_programs_are_set_up_without_disturbing_each_other() {
+    let claude = Growing::new(AgentError::NotFound);
+    claude.now(Ok(()));
+    let codex = Growing::new(AgentError::NotSignedIn);
+    let agents: [Arc<dyn Agent>; 2] = [claude.clone(), codex.clone()];
+    let tunnel = FakeTunnel {
+        public_url: "https://fake.example".into(),
+    };
+    let f = Fixture::with_agents(agents, keychain(), Arc::new(tunnel)).await;
+    f.set_up().await;
+    let page = f.page("settings").await;
+    assert!(page.contains("加入 Codex") && page.contains("未使用"));
+    assert_eq!(*codex.probes.lock().unwrap(), 0);
+
+    f.act("platform", &[("kind", "codex")]).await;
+    let page = f.wait_for("settings", "登入 Codex</button>").await;
+    assert!(page.contains("9.9.9") && !page.contains("登入 Claude Code</button>"));
+    // It is not the one that answers, so nothing is missing.
     f.wait_for("setup", "設定完成").await;
-    assert!(f.page("settings").await.contains("<strong>Codex</strong>"));
-    for (text, new) in [("two", true), ("three", false)] {
-        f.say("me", text).await;
-        f.reply_with(text).await;
-        let replies = f.line.lock().unwrap().replies.clone();
-        let reply = replies.iter().find(|reply| reply.contains(text)).unwrap();
-        assert_eq!(reply.contains(NOTE), new, "{reply}");
+
+    // One signs in again while the other one is taken back.
+    claude.now(Err(AgentError::NotSignedIn));
+    f.act("platform", &[("kind", "claude")]).await;
+    f.wait_for("settings", "登入 Claude Code</button>").await;
+    let sign_in = |kind, action| [("kind", kind), ("action", action)];
+    f.act("sign-in", &sign_in("claude", "start")).await;
+    let page = f.act("sign-in", &sign_in("codex", "start")).await;
+    assert_eq!(page.matches("請在瀏覽器完成登入").count(), 2);
+    let page = f.act("sign-in", &sign_in("codex", "cancel")).await;
+    assert_eq!(page.matches("請在瀏覽器完成登入").count(), 1);
+    assert!(page.contains("已啟動 Claude Code 的登入流程"));
+    f.act("sign-in", &sign_in("codex", "start")).await;
+    codex.sign_in.send_replace(Some(true));
+    let page = f.wait_for("settings", "9.9.9").await;
+    assert!(page.contains("已啟動 Claude Code 的登入流程"));
+
+    // A wrong path is explained where it was typed.
+    let page = f
+        .act("platform", &[("kind", "codex"), ("program", "relative")])
+        .await;
+    assert!(page.contains("絕對路徑。"));
+    assert_eq!(page.matches("value=\"relative\"").count(), 1);
+    assert_eq!(page.matches("<details open>").count(), 1);
+}
+
+#[tokio::test]
+async fn agents_are_added_changed_and_removed() {
+    let f = Fixture::ready(None).await;
+    let page = f.page("agent").await;
+    assert!(page.contains("沒有隔離") && page.contains("value=\"claude\" checked"));
+
+    // What was typed survives the way through the folders.
+    let work = f.dir.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let work = work.to_str().unwrap();
+    let encoded: String = work.bytes().map(|b| format!("%{b:02x}")).collect();
+    let page = f
+        .page(&format!(
+            "folders?name=%3Cb%3E+%26&kind=codex&path={encoded}"
+        ))
+        .await;
+    assert!(page.contains("name=\"name\" value=\"&#60;b&#62; &#38;\""));
+    assert!(page.contains("name=\"kind\" value=\"codex\""));
+    assert!(page.contains("name=%3Cb%3E%20%26&#38;kind=codex"));
+    let name = "<b> &";
+    let new = [("name", name), ("kind", "codex"), ("path", work)];
+    let page = f.act("working-dir", &new).await;
+    assert!(page.contains("讀取檔案不會詢問") && page.contains("&#60;b&#62; &#38;"));
+    // Seeing the risk is not agreeing to it.
+    assert_eq!(f.engine.overview().await.unwrap().agents.len(), 1);
+    let mut agreed = new.to_vec();
+    agreed.push(("confirmed", "yes"));
+    let page = f.act("working-dir", &agreed).await;
+    assert!(page.contains("<strong>&#60;b&#62; &#38;</strong>") && !page.contains("<b> &"));
+    let o = f.engine.overview().await.unwrap();
+    assert_eq!(o.agents.len(), 2);
+    assert_eq!(o.agent.unwrap().id, 1);
+
+    for (name, problem) in [
+        ("claude CODE", "已經有同名的"),
+        ("  ", "請填入 agent 的名稱"),
+        ("a\u{202e}b", "無法使用的字元"),
+    ] {
+        let page = f.add(name, "codex").await;
+        assert!(page.contains(problem) && page.contains("value=\"codex\" checked"));
     }
+    assert!(f.add("x", "other").await.contains("請選擇平台"));
+
+    // The same directory needs no second consent, and the kind stays.
+    let change = [("agent", "2"), ("name", "工作"), ("path", work)];
+    let page = f.act("working-dir", &change).await;
+    assert!(page.contains("已儲存 agent") && page.contains("<strong>工作</strong>"));
+    let page = f.page("agent?agent=2").await;
+    assert!(page.contains("平台：Codex") && !page.contains("type=\"radio\""));
+    let root = f.dir.path().to_str().unwrap();
+    let elsewhere = [("agent", "2"), ("name", "工作"), ("path", root)];
+    let page = f.act("working-dir", &elsewhere).await;
+    assert!(page.contains("確認工作目錄"));
+
+    let page = f.act("remove-agent", &[("agent", "2")]).await;
+    assert!(page.contains("請先勾選確認"));
+    let remove = |id| [("agent", id), ("confirmed", "yes")];
+    assert!(
+        f.act("remove-agent", &remove("1"))
+            .await
+            .contains("正在回覆")
+    );
+    let page = f.act("remove-agent", &remove("2")).await;
+    assert!(page.contains("已移除 agent") && !page.contains("<strong>工作</strong>"));
+    assert!(std::path::Path::new(work).is_dir());
+    let gone = f.get("agent?agent=2").header("cookie", &f.cookie);
+    assert_eq!(gone.send().await.unwrap().status(), 404);
+}
+
+#[tokio::test]
+async fn another_agent_answers_after_the_owner_agreed_to_stop_the_work() {
+    let f = Fixture::ready(Some(request("request-1"))).await;
+    f.add("<i>工作", "codex").await;
+    f.say("me", "one").await;
+    let page = f.wait_for("status", "允許這一次").await;
+    assert!(page.contains("「Claude Code」想使用"));
+    f.say("me", "two").await;
+    f.wait_for("status", "排隊中：1 則").await;
+
+    let page = f.act("answer", &[("agent", "2")]).await;
+    assert!(page.contains("還有 2 個工作沒有完成") && page.contains("&#60;i&#62;工作"));
+    // Asking changed nothing.
+    assert!(f.page("status").await.contains("允許這一次"));
+    let page = f
+        .act("answer", &[("agent", "2"), ("confirmed", "yes")])
+        .await;
+    assert!(page.contains("停止 2 個工作"));
+    assert!(!page.contains("配對你的 LINE 帳號"));
+    let page = f.page("run?id=1").await;
+    assert!(page.contains("已停止") && page.contains("由 Claude Code 執行"));
+    let decide = [("id", "request-1"), ("decision", "allow")];
+    assert!(f.act("decide", &decide).await.contains("已經決定或失效"));
+
+    f.say("me", "/status").await;
+    f.reply_with("Agent：<i>工作").await;
+    let page = f.act("answer", &[("agent", "2")]).await;
+    assert!(page.contains("沒有變更"));
+    // What an agent did stays when it is removed.
+    f.act("remove-agent", &[("agent", "1"), ("confirmed", "yes")])
+        .await;
+    assert!(f.page("history").await.contains("Claude Code（已移除）"));
+    assert!(f.page("run?id=2").await.contains("Claude Code（已移除）"));
 }
 
 #[tokio::test]

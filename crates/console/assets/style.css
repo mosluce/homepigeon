@@ -14,7 +14,7 @@ section, .card { border: 1px solid var(--line); border-radius: .5rem; padding: 1
 section > h2:first-child, .card > h2:first-child { margin-top: 0; }
 label { display: block; margin: .75rem 0; }
 label.check { display: flex; gap: .5rem; align-items: baseline; }
-input[type=text], input[type=password], input[type=url], input[type=number] { display: block; width: 100%; padding: .5rem .6rem;
+input[type=text], input[type=password], input[type=url], input[type=number], select { display: block; width: 100%; padding: .5rem .6rem;
   font: inherit; border: 1px solid var(--line); border-radius: .35rem; background: var(--soft); color: inherit; }
 input[type=number] { width: 9rem; }
 button, a.button { font: inherit; padding: .45rem 1rem; border-radius: .35rem; border: 1px solid var(--accent);

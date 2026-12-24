@@ -5,9 +5,9 @@
 {% block content %}
 <h1>設定</h1>
 {% call macros::flash(f.flash) %}{% endcall %}
-<section><h2>Agent</h2>{% include "forms/agent.html" %}</section>
-<section><h2>工作目錄</h2>{% include "forms/working_dir.html" %}</section>
-<section><h2>LINE 官方帳號</h2>{% include "forms/line.html" %}</section>
+<section><h2>平台</h2>{% include "forms/platforms.html" %}</section>
+<section><h2>Agent</h2>{% include "forms/agents.html" %}</section>
+<section><h2>LINE 官方帳號</h2>{% include "forms/answer.html" %}{% include "forms/line.html" %}</section>
 <section><h2>公開網址</h2>{% include "forms/public.html" %}</section>
 <section><h2>配對</h2>{% include "forms/pairing.html" %}</section>
 <section><h2>聊天室選單</h2>

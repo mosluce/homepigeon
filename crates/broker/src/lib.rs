@@ -19,12 +19,14 @@ use std::{
 use async_trait::async_trait;
 use homepigeon_core::{
     agent::{
-        Agent, ApprovalId, ApprovalRequest, Decision, RunHost, RunRequest, SessionId, ToolServer,
+        ApprovalId, ApprovalRequest, Decision, Platforms, RunHost, RunRequest, SessionId,
+        ToolServer,
     },
-    channel::{Channel, InboundBody},
+    channel::{Channel, ChannelId, InboundBody},
 };
 use homepigeon_store::{
-    Gatekeeper, Owner, Queueing, RunEnd, SavedSession, StartedRun, Store, StoreError, StoredEvent,
+    Choice, Gatekeeper, Owner, Queueing, RunEnd, SavedSession, StartedRun, Store, StoreError,
+    StoredEvent,
 };
 use tokio::sync::{Mutex, Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -35,10 +37,6 @@ pub use crate::{
     delivery::{PUSH, PUSH_QUOTA_EXHAUSTED, Push},
     text::agent_error,
 };
-
-/// The setting that holds the directory the agent works in. There is no
-/// default, because the agent runs the hooks and tool servers configured there.
-pub const WORKING_DIR: &str = "working_dir";
 
 const RETRY: Duration = Duration::from_secs(1);
 
@@ -70,7 +68,7 @@ impl Default for Limits {
 pub struct Broker {
     store: Arc<Store>,
     gatekeeper: Gatekeeper,
-    agent: Arc<dyn Agent>,
+    platforms: Arc<dyn Platforms>,
     channels: Vec<Arc<dyn Channel>>,
     limits: Limits,
     /// Locked while a run is being started, so `/stop` cannot miss it.
@@ -101,14 +99,14 @@ impl Broker {
     pub fn new(
         store: Arc<Store>,
         gatekeeper: Gatekeeper,
-        agent: Arc<dyn Agent>,
+        platforms: Arc<dyn Platforms>,
         channels: Vec<Arc<dyn Channel>>,
         limits: Limits,
     ) -> Self {
         Self {
             store,
             gatekeeper,
-            agent,
+            platforms,
             channels,
             limits,
             current: Mutex::default(),
@@ -182,6 +180,30 @@ impl Broker {
         Ok(true)
     }
 
+    /// Lets another agent answer in a channel, for the local console. The one
+    /// before is stopped, and nothing else starts until it has ended.
+    pub async fn choose_agent(
+        &self,
+        channel: ChannelId,
+        agent: i64,
+        consent: bool,
+    ) -> Result<Choice, StoreError> {
+        // Held, so that no run starts in between without being noticed.
+        let current = self.current.lock().await;
+        let choice = self
+            .db(move |store| store.choose_agent(&channel, agent, consent))
+            .await?;
+        if let (Choice::Changed(_), Some(run)) = (choice, &*current) {
+            let id = run.id;
+            // If that is not known, stopping it is the safe side.
+            if !matches!(self.db(move |store| store.is_running(id)).await, Ok(true)) {
+                run.stop.cancel();
+            }
+            self.decided.send_replace(());
+        }
+        Ok(choice)
+    }
+
     async fn db<T: Send + 'static>(
         &self,
         work: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
@@ -245,8 +267,12 @@ impl Broker {
                 }
                 "/status" => {
                     let since = self.current.lock().await.as_ref().map(|run| run.since);
-                    let work = self.db(Store::workload).await?;
-                    text::status(since.map(|since| since.elapsed()), work)
+                    let channel = event.channel.clone();
+                    let (work, agent) = self
+                        .db(move |store| Ok((store.workload()?, store.channel_agent(&channel)?)))
+                        .await?;
+                    let agent = agent.as_ref().map(|agent| agent.name.as_str());
+                    text::status(since.map(|since| since.elapsed()), work, agent)
                 }
                 // Only a button says which request is meant. The request is
                 // shown again, and the agent does not get to see this.
@@ -308,7 +334,15 @@ impl Broker {
                     drop(current);
                     let id = run.id;
                     tracing::info!(run = id, "run started");
-                    let (end, message) = self.execute(run, &stop, &mut owner, shutdown).await;
+                    let took_over = run
+                        .agent
+                        .as_ref()
+                        .zip(run.took_over)
+                        .map(|(agent, stopped)| text::took_over(&agent.name, stopped));
+                    let (end, mut message) = self.execute(run, &stop, &mut owner, shutdown).await;
+                    if let Some(note) = took_over.filter(|_| end != RunEnd::Interrupted) {
+                        message = format!("{note}\n\n{message}");
+                    }
                     self.finish(id, end, message, shutdown).await;
                 }
                 Ok(None) => {
@@ -338,7 +372,7 @@ impl Broker {
                 .await
             {
                 Ok(true) => tracing::info!(run, ?end, "run ended"),
-                Ok(false) => tracing::info!(run, "run ended after its owner left"),
+                Ok(false) => tracing::info!(run, "run ended after it was given up"),
                 Err(error) => {
                     tracing::error!(%error, run, "the result could not be saved yet");
                     pause(shutdown).await;
@@ -361,6 +395,9 @@ impl Broker {
         owner: &mut watch::Receiver<Option<Owner>>,
         shutdown: &CancellationToken,
     ) -> (RunEnd, String) {
+        let Some(profile) = run.agent else {
+            return (RunEnd::Failed, text::NO_AGENT.into());
+        };
         if run.prompt.expose().trim() == "/new" {
             let cleared = self
                 .db(move |store| store.clear_session(&run.channel, &run.chat))
@@ -371,11 +408,11 @@ impl Broker {
             };
         }
 
-        let working_dir = match self.db(|store| store.setting(WORKING_DIR)).await {
-            Ok(Some(dir)) => PathBuf::from(dir),
-            Ok(None) => return (RunEnd::Failed, text::NO_WORKING_DIR.into()),
-            Err(error) => return internal_error(&error),
+        let Some(agent) = self.platforms.get(&profile.kind) else {
+            tracing::error!(kind = profile.kind, "there is no such agent program");
+            return (RunEnd::Failed, text::CRASHED.into());
         };
+        let working_dir = profile.working_dir;
         if !tokio::fs::metadata(&working_dir)
             .await
             .is_ok_and(|dir| dir.is_dir())
@@ -384,11 +421,7 @@ impl Broker {
         }
         let had_session = run.session.is_some();
         let resume = match run.session {
-            Some(session)
-                if session.working_dir == working_dir && self.agent.knows(&session.id).await =>
-            {
-                Some(session.id)
-            }
+            Some(session) if session.working_dir == working_dir => Some(session.id),
             _ => None,
         };
         let moved = had_session && resume.is_none();
@@ -412,7 +445,7 @@ impl Broker {
         };
         // In a task of its own, so that a crash ends only this run.
         let mut task = tokio::spawn({
-            let (agent, cancel, host) = (self.agent.clone(), cancel.clone(), host.clone());
+            let (cancel, host) = (cancel.clone(), host.clone());
             async move { agent.run(request, host, cancel).await }
         });
         let time_limit = tokio::time::sleep(self.limits.run);

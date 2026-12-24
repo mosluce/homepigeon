@@ -14,7 +14,13 @@
 {% if !p.hint.is_empty() %}<br><span class="muted">{{ p.hint }}</span>{% endif %}</li>
 {% endmacro %}
 
+{% macro target(t) %}
+{% if !t.agent.is_empty() %}<input type="hidden" name="agent" value="{{ t.agent }}">{% endif %}
+{% if !t.name.is_empty() %}<input type="hidden" name="name" value="{{ t.name }}">{% endif %}
+{% if !t.kind.is_empty() %}<input type="hidden" name="kind" value="{{ t.kind }}">{% endif %}
+{% endmacro %}
+
 {% macro run(r) %}
 <li class="{{ r.level }}"><a class="prompt" href="run?id={{ r.id }}">{{ r.prompt }}</a>
-<span class="level">{{ r.state }}</span> <span class="muted">{{ r.when }}{% if !r.lasted.is_empty() %}，執行 {{ r.lasted }}{% endif %}</span></li>
+<span class="level">{{ r.state }}</span> <span class="muted">{{ r.when }}{% if !r.lasted.is_empty() %}，執行 {{ r.lasted }}{% endif %}{% if !r.agent.is_empty() %}，{{ r.agent }}{% endif %}</span></li>
 {% endmacro %}

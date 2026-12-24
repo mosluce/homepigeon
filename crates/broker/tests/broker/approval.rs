@@ -3,7 +3,7 @@ use homepigeon_core::channel::SendError;
 
 use super::{delivery::quick, *};
 
-const ASKS: &str = "需要你的同意才能執行：Bash\n\ncommand：";
+const ASKS: &str = "「甲」需要你的同意才能執行：Bash\n\ncommand：";
 
 fn asks(command: &str) -> String {
     format!("{ASKS}{command} [允許] [拒絕]")

@@ -1,0 +1,5 @@
+<details{% if p.typed.is_some() %} open{% endif %}><summary>手動指定 {{ p.name() }} 的位置</summary>
+<form method="post" action="platform"><input type="hidden" name="kind" value="{{ p.kind() }}">
+<label>{{ p.kind() }} 執行檔的絕對路徑<input type="text" name="program" required value="{{ p.program() }}"></label>
+<button>檢查並使用</button>
+</form></details>

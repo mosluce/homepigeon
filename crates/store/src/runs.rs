@@ -9,7 +9,7 @@ use homepigeon_core::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{Result, Store, unix_millis};
+use crate::{AgentProfile, Result, Store, unix_millis};
 
 /// Takes the run's id, the text and the time.
 pub(crate) const ADD_RUN_MESSAGE: &str = "
@@ -31,6 +31,11 @@ pub struct StartedRun {
     pub prompt: Sensitive<String>,
     /// What this chat talked about before.
     pub session: Option<SavedSession>,
+    /// `None` if none was set up.
+    pub agent: Option<AgentProfile>,
+    /// The owner does not know yet that this agent took over from another
+    /// one: how many runs that stopped.
+    pub took_over: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,11 +66,16 @@ impl Store {
         let next = transaction
             .query_row(
                 "SELECT runs.id, runs.channel_id, runs.chat_id, events.body,
-                        sessions.session_id, sessions.working_dir
+                        sessions.session_id, sessions.working_dir,
+                        agents.id, agents.name, agents.kind, agents.working_dir,
+                        channel_agents.stopped_runs
                  FROM runs
                  JOIN events ON events.id = runs.event_id
                  LEFT JOIN sessions ON sessions.channel_id = runs.channel_id
                                    AND sessions.chat_id = runs.chat_id
+                 LEFT JOIN agents ON agents.id = runs.agent_id
+                 LEFT JOIN channel_agents ON channel_agents.channel_id = runs.channel_id
+                                         AND channel_agents.agent_id = runs.agent_id
                  WHERE runs.state = 'queued' ORDER BY runs.id LIMIT 1",
                 [],
                 |row| {
@@ -82,6 +92,16 @@ impl Store {
                             id: SessionId::new(id),
                             working_dir: dir.into(),
                         }),
+                        agent: match row.get::<_, Option<i64>>(6)? {
+                            Some(id) => Some(AgentProfile {
+                                id,
+                                name: row.get(7)?,
+                                kind: row.get(8)?,
+                                working_dir: PathBuf::from(row.get::<_, String>(9)?),
+                            }),
+                            None => None,
+                        },
+                        took_over: row.get(10)?,
                     })
                 },
             )
@@ -171,6 +191,15 @@ impl Store {
             params![run, now],
         )?;
         transaction.execute(ADD_RUN_MESSAGE, params![run, message, now])?;
+        if end != RunEnd::Interrupted {
+            // The message told that its agent took over.
+            transaction.execute(
+                "UPDATE channel_agents SET stopped_runs = NULL
+                 WHERE (channel_id, agent_id) IN
+                       (SELECT channel_id, agent_id FROM runs WHERE id = ?1)",
+                [run],
+            )?;
+        }
         transaction.commit()?;
         Ok(true)
     }

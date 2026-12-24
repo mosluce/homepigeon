@@ -1,16 +1,14 @@
 //! Everything the console shows about the current state.
 
-use homepigeon_broker::{PUSH, PUSH_QUOTA_EXHAUSTED, Push, WORKING_DIR};
+use homepigeon_broker::{PUSH, PUSH_QUOTA_EXHAUSTED, Push};
 use homepigeon_channel_line::link::REPLACED_WEBHOOK;
-use homepigeon_core::{agent::AgentError, sensitive::Sensitive};
-use homepigeon_store::{PairingStatus, PendingApproval, RunRecord};
+use homepigeon_core::{channel::ChannelId, sensitive::Sensitive};
+use homepigeon_store::{AgentProfile, PairingStatus, PendingApproval, RunRecord};
 
 use crate::{
-    AgentKind, AgentState, Download, Engine, Environment, LINE_ACCOUNT, LINK_VERIFIED, LineAccount,
-    LineState, PublicSettings, PublicState, Refused, YES,
-    agent::{Chosen, SignIn},
-    environment::CONFIRMED,
-    lock,
+    AgentKind, Download, Engine, Environment, LINE_ACCOUNT, LINE_CHANNEL, LINK_VERIFIED,
+    LineAccount, LineState, Platform, PublicSettings, PublicState, Refused, YES,
+    agents::dir_exists, environment::CONFIRMED, lock, platform::active_kind,
 };
 
 /// The steps of the setup, in order.
@@ -26,15 +24,14 @@ pub enum Step {
 
 pub struct Overview {
     pub environment: Environment,
-    /// The owner has seen it, or used a version that did not show it.
+    /// The owner has seen it.
     pub environment_confirmed: bool,
+    pub platforms: [Platform; 2],
+    /// The kind that answers, or that the owner chose in the setup.
     pub agent_kind: Option<AgentKind>,
-    pub agent: AgentState,
-    /// Set once the agent worked.
-    pub agent_program: Option<String>,
-    pub signing_in: bool,
-    pub sign_in_failed: bool,
-    pub working_dir: Option<String>,
+    /// The one that answers.
+    pub agent: Option<AgentProfile>,
+    pub agents: Vec<AgentProfile>,
     pub working_dir_exists: bool,
     pub account: Option<LineAccount>,
     pub no_keychain: bool,
@@ -58,6 +55,11 @@ pub struct Overview {
 }
 
 impl Overview {
+    /// Of the kind that answers.
+    pub fn platform(&self) -> Option<&Platform> {
+        self.agent_kind.map(|kind| &self.platforms[kind as usize])
+    }
+
     /// The first step that is not finished. Only what the owner has to do
     /// counts, so a short interruption does not start the setup again.
     pub fn next_step(&self) -> Option<Step> {
@@ -65,9 +67,10 @@ impl Overview {
             (Step::Agent, self.agent_kind.is_some()),
             (
                 Step::Environment,
-                self.environment_confirmed && self.agent_program.is_some(),
+                (self.environment_confirmed || self.agent.is_some())
+                    && self.platform().is_some_and(|p| p.program.is_some()),
             ),
-            (Step::WorkingDir, self.working_dir.is_some()),
+            (Step::WorkingDir, self.agent.is_some()),
             (Step::Line, self.account.is_some()),
             (Step::Public, self.public.kind.is_some() && self.verified),
             (Step::Pairing, self.paired),
@@ -80,26 +83,21 @@ impl Overview {
 impl Engine {
     pub async fn overview(&self) -> Result<Overview, Refused> {
         let public = self.public_settings().await?;
+        let programs = self.programs.clone();
         let mut overview = self
             .db(move |store| {
-                let working_dir = store.setting(WORKING_DIR)?;
-                let (agent_kind, agent_program) = match Chosen::load(store)? {
-                    Some(chosen) => (Some(chosen.kind), chosen.program),
-                    None => (None, None),
-                };
+                let agent = store.channel_agent(&ChannelId::new(LINE_CHANNEL))?;
                 Ok(Overview {
                     environment: Environment::default(),
-                    environment_confirmed: working_dir.is_some()
-                        || store.setting(CONFIRMED)?.is_some(),
-                    agent_kind,
-                    agent: AgentState::Checking,
-                    agent_program,
-                    signing_in: false,
-                    sign_in_failed: false,
-                    working_dir_exists: working_dir
-                        .as_ref()
-                        .is_some_and(|dir| std::path::Path::new(dir).is_dir()),
-                    working_dir,
+                    environment_confirmed: store.setting(CONFIRMED)?.is_some(),
+                    platforms: [
+                        programs.of(AgentKind::Claude).show(store)?,
+                        programs.of(AgentKind::Codex).show(store)?,
+                    ],
+                    agent_kind: active_kind(store)?,
+                    working_dir_exists: agent.as_ref().is_some_and(dir_exists),
+                    agent,
+                    agents: store.agents()?,
                     account: store
                         .setting(LINE_ACCOUNT)?
                         .as_deref()
@@ -125,13 +123,6 @@ impl Engine {
             })
             .await?;
         overview.environment = lock(&self.environment).clone();
-        overview.agent = self.agent.state.borrow().clone();
-        let signed_out = overview.agent == AgentState::Problem(AgentError::NotSignedIn);
-        match &*lock(&self.sign_in) {
-            SignIn::Running(_) => overview.signing_in = signed_out,
-            SignIn::Failed => overview.sign_in_failed = signed_out,
-            SignIn::Idle => {}
-        }
         overview.no_keychain = *lock(&self.no_keychain);
         overview.line = self.line.borrow().clone();
         overview.public_state = self.public_state();

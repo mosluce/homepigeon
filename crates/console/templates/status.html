@@ -11,7 +11,7 @@
 <h2>等待你的決定</h2>
 {% for a in approvals %}
 <div class="card">
-<p>Agent 想使用 <strong>{{ a.tool }}</strong>：</p>
+<p>{{ a.agent }}想使用 <strong>{{ a.tool }}</strong>：</p>
 <pre>{{ a.input }}</pre>
 <form class="row" method="post" action="decide"><input type="hidden" name="id" value="{{ a.id }}">
 <button name="decision" value="allow">允許這一次</button><button class="danger" name="decision" value="deny">拒絕</button></form>

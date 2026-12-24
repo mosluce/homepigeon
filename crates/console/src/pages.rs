@@ -17,9 +17,12 @@ use homepigeon_channel_line::link::LinkState;
 use homepigeon_core::{agent::AgentError, tunnel::TunnelStatus};
 use homepigeon_engine::{
     AgentKind, AgentState, AutostartState, DirReport, Download, Engine, Finding, Folders, Item,
-    LineState, Overview, PublicKind, PublicState, Refused, Step,
+    LineState, Overview, Platform, PublicKind, PublicState, Refused, Step, Which,
 };
-use homepigeon_store::{ApprovalState, PairingStatus, RunDetails, RunRecord, RunState};
+use homepigeon_store::{
+    AgentProfile, ApprovalState, PairingStatus, RunDetails, RunRecord, RunState,
+};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -64,9 +67,99 @@ struct Forms {
     flash: Flash,
 }
 
+/// One of the agent programs, and what to do to use it.
+struct PlatformForm {
+    p: Platform,
+    /// A path that did not work.
+    typed: Option<String>,
+}
+
+impl PlatformForm {
+    fn parts(&self) -> Vec<Part> {
+        platform_parts(&self.p)
+    }
+
+    fn kind(&self) -> &'static str {
+        self.p.kind.as_str()
+    }
+
+    fn name(&self) -> &'static str {
+        self.p.kind.name()
+    }
+
+    fn program(&self) -> &str {
+        let program = self.typed.as_ref().or(self.p.program.as_ref());
+        program.map_or("", String::as_str)
+    }
+
+    fn is_checking(&self) -> bool {
+        self.p.used && self.p.state == AgentState::Checking
+    }
+
+    /// What to run in a terminal to install or update the program, and where
+    /// to read about it.
+    fn install(&self) -> Option<(&'static str, &'static str)> {
+        let missing = matches!(
+            self.p.state,
+            AgentState::Problem(AgentError::NotFound | AgentError::TooOld { .. })
+        );
+        (self.p.used && missing)
+            .then(|| (self.p.kind.install_command(), self.p.kind.install_guide()))
+    }
+
+    fn install_question(&self) -> Option<&'static str> {
+        self.p.kind.install_question()
+    }
+
+    /// The command to sign in with a terminal, if that is what is missing.
+    fn sign_in(&self) -> Option<&'static str> {
+        (self.p.used && self.p.state == AgentState::Problem(AgentError::NotSignedIn))
+            .then(|| self.p.kind.sign_in_command())
+    }
+
+    fn terminal(&self) -> &'static str {
+        if cfg!(windows) {
+            "PowerShell"
+        } else {
+            "終端機"
+        }
+    }
+}
+
+fn kind_name(kind: &str) -> &str {
+    AgentKind::parse(kind).map_or(kind, |kind| kind.name())
+}
+
+fn is_ready(o: &Overview) -> bool {
+    matches!(o.platform(), Some(p) if matches!(p.state, AgentState::Ready(_)))
+}
+
 impl Forms {
-    fn agent(&self) -> Vec<Part> {
-        agent_parts(&self.o)
+    fn platform_form(&self, p: &Platform) -> PlatformForm {
+        let about = self.flash.about == p.kind.as_str();
+        PlatformForm {
+            p: p.clone(),
+            typed: about.then(|| self.flash.input.clone()),
+        }
+    }
+
+    fn platforms(&self) -> Vec<PlatformForm> {
+        let all = self.o.platforms.iter();
+        all.map(|p| self.platform_form(p)).collect()
+    }
+
+    /// The one that the setup is about.
+    fn platform(&self) -> Option<PlatformForm> {
+        self.o.platform().map(|p| self.platform_form(p))
+    }
+
+    /// Whether the agent answers the official account.
+    fn answers(&self, agent: &AgentProfile) -> bool {
+        self.o.agent.as_ref().is_some_and(|a| a.id == agent.id)
+    }
+
+    fn kind_name<'a>(&self, agent: &'a AgentProfile) -> &'a str {
+        kind_name(&agent.kind)
     }
 
     fn environment(&self) -> Vec<Part> {
@@ -75,26 +168,26 @@ impl Forms {
 
     /// Whether the check can end.
     fn may_continue(&self) -> bool {
-        self.o.environment.is_done(&self.o.agent)
+        self.o.environment.is_done(is_ready(&self.o))
     }
 
     /// The check goes on by itself, so the page should keep up with it.
     fn is_checking(&self) -> bool {
-        match self.o.agent {
-            AgentState::Checking => true,
-            AgentState::Ready(_) => {
+        match self.o.platform().map(|p| &p.state) {
+            Some(AgentState::Checking) => true,
+            Some(AgentState::Ready(_)) => {
                 self.o.next_step() == Some(Step::Environment)
                     && self.o.environment.place == Finding::Fine
                     && !self.may_continue()
                     && !self.may_skip()
             }
-            AgentState::NotChosen | AgentState::Problem(_) => false,
+            None | Some(AgentState::Problem(_)) => false,
         }
     }
 
     /// Whether the check stopped at something that can wait.
     fn may_skip(&self) -> bool {
-        matches!(self.o.agent, AgentState::Ready(_))
+        is_ready(&self.o)
             && self.o.environment.place == Finding::Fine
             && Item::ALL
                 .iter()
@@ -104,45 +197,8 @@ impl Forms {
     /// Whether anything stops the check. Signing in has its own buttons.
     fn may_check_again(&self) -> bool {
         self.may_skip()
-            || matches!(&self.o.agent, AgentState::Problem(e) if *e != AgentError::NotSignedIn)
-    }
-
-    fn agent_name(&self) -> &'static str {
-        name_of(self.o.agent_kind)
-    }
-
-    fn agent_command(&self) -> &'static str {
-        self.o.agent_kind.map_or("", AgentKind::as_str)
-    }
-
-    /// What to run in a terminal to install or update the agent, and where to
-    /// read about it.
-    fn install(&self) -> Option<(&'static str, &'static str)> {
-        let kind = self.o.agent_kind?;
-        matches!(
-            self.o.agent,
-            AgentState::Problem(AgentError::NotFound | AgentError::TooOld { .. })
-        )
-        .then(|| (kind.install_command(), kind.install_guide()))
-    }
-
-    fn install_question(&self) -> Option<&'static str> {
-        self.o.agent_kind?.install_question()
-    }
-
-    /// The command to sign in with a terminal, if that is what is missing.
-    fn sign_in(&self) -> Option<&'static str> {
-        let kind = self.o.agent_kind?;
-        (self.o.agent == AgentState::Problem(AgentError::NotSignedIn))
-            .then(|| kind.sign_in_command())
-    }
-
-    fn terminal(&self) -> &'static str {
-        if cfg!(windows) {
-            "PowerShell"
-        } else {
-            "終端機"
-        }
+            || matches!(self.o.platform().map(|p| &p.state),
+                Some(AgentState::Problem(e)) if *e != AgentError::NotSignedIn)
     }
 
     fn agents(&self) -> [(AgentKind, &'static str); 2] {
@@ -232,16 +288,14 @@ impl Forms {
     }
 }
 
-fn name_of(kind: Option<AgentKind>) -> &'static str {
-    kind.map_or("Agent", AgentKind::name)
-}
-
-/// The agent, and then its sign-in if it got that far.
-fn agent_parts(o: &Overview) -> Vec<Part> {
-    let name = name_of(o.agent_kind);
+/// The program, and then its sign-in if it got that far.
+fn platform_parts(p: &Platform) -> Vec<Part> {
+    let name = p.kind.name();
+    if !p.used {
+        return vec![Part::new(name, "off", "未使用")];
+    }
     let sign_in = |level, text: &str| Part::new(format!("登入 {name}"), level, text);
-    match &o.agent {
-        AgentState::NotChosen => vec![Part::new(name, "off", "尚未選擇")],
+    match &p.state {
         AgentState::Checking => vec![Part::new(name, "busy", "檢查中")],
         AgentState::Ready(info) => {
             let text = format!("{}（{}）", info.version, info.program.display());
@@ -255,7 +309,7 @@ fn agent_parts(o: &Overview) -> Vec<Part> {
             }
             AgentError::NotSignedIn => vec![
                 Part::new(name, "ok", "已安裝"),
-                if o.signing_in {
+                if p.signing_in {
                     sign_in("busy", "請在瀏覽器完成登入")
                 } else {
                     sign_in("todo", "尚未登入")
@@ -277,8 +331,8 @@ fn environment_parts(o: &Overview) -> Vec<Part> {
     if let Finding::Problem(problem) = &o.environment.place {
         return vec![Part::new("安裝位置", "bad", problem.clone())];
     }
-    let mut parts = agent_parts(o);
-    if !matches!(o.agent, AgentState::Ready(_)) {
+    let mut parts = o.platform().map(platform_parts).unwrap_or_default();
+    if !is_ready(o) {
         return parts;
     }
     for item in Item::ALL {
@@ -365,18 +419,26 @@ fn public_parts(o: &Overview) -> Vec<Part> {
 }
 
 fn all_parts(o: &Overview) -> Vec<Part> {
-    // One line is enough here.
-    let mut parts = agent_parts(o);
-    if parts.len() > 1 {
-        let ready = matches!(o.agent, AgentState::Ready(_));
-        parts.remove(usize::from(ready));
+    let mut parts = vec![match &o.agent {
+        None => Part::new("Agent", "off", "尚未設定"),
+        Some(agent) => {
+            let dir = agent.working_dir.display();
+            if o.working_dir_exists {
+                Part::new("Agent", "ok", format!("由「{}」在 {dir} 回覆", agent.name))
+            } else {
+                let text = format!("找不到「{}」的工作目錄 {dir}", agent.name);
+                Part::new("Agent", "bad", text).hint("請在設定重新選擇，在那之前不會執行任何工作。")
+            }
+        }
+    }];
+    if let Some(platform) = o.platform() {
+        // One line is enough here.
+        let mut lines = platform_parts(platform);
+        if lines.len() > 1 {
+            lines.remove(usize::from(is_ready(o)));
+        }
+        parts.extend(lines);
     }
-    parts.push(match &o.working_dir {
-        None => Part::new("工作目錄", "off", "尚未選擇"),
-        Some(dir) if o.working_dir_exists => Part::new("工作目錄", "ok", dir.clone()),
-        Some(dir) => Part::new("工作目錄", "bad", format!("找不到 {dir}"))
-            .hint("請在設定重新選擇，在那之前不會執行任何工作。"),
-    });
     let account = o.account.as_ref().map(|a| a.name.as_str());
     parts.push(match (&o.line, account) {
         (LineState::Problem(problem), _) => {
@@ -475,6 +537,8 @@ struct RunView {
     prompt: String,
     when: String,
     lasted: String,
+    /// Empty if it is not known.
+    agent: String,
     missing: Vec<String>,
 }
 
@@ -507,6 +571,11 @@ impl RunView {
             prompt: run.prompt.expose().clone(),
             when: ago(run.created_at),
             lasted: time.map(lasted).unwrap_or_default(),
+            agent: match (&run.agent, run.agent_removed) {
+                (Some(name), true) => format!("{name}（已移除）"),
+                (Some(name), false) => name.clone(),
+                (None, _) => String::new(),
+            },
             missing: missing.collect(),
         }
     }
@@ -514,15 +583,22 @@ impl RunView {
 
 struct ApprovalView {
     id: String,
+    /// The agent that asks.
+    agent: String,
     tool: String,
     input: String,
     state: &'static str,
 }
 
 impl ApprovalView {
-    fn new(request: &homepigeon_core::agent::ApprovalRequest, state: ApprovalState) -> Self {
+    fn new(
+        request: &homepigeon_core::agent::ApprovalRequest,
+        agent: Option<&str>,
+        state: ApprovalState,
+    ) -> Self {
         Self {
             id: request.id.as_str().to_string(),
+            agent: agent.map_or("Agent".into(), |name| format!("「{name}」")),
             tool: visible(&request.tool),
             input: show_input(request.input.expose()),
             state: match state {
@@ -589,6 +665,7 @@ struct FoldersPage {
     flash: Flash,
     folders: Folders,
     with_hidden: bool,
+    target: Target,
 }
 
 #[derive(Template)]
@@ -599,6 +676,87 @@ struct WorkingDirPage {
     path: String,
     project_files: Vec<&'static str>,
     broad: bool,
+    target: Target,
+}
+
+#[derive(Template)]
+#[template(path = "agent.html")]
+struct AgentPage {
+    flash: Flash,
+    target: Target,
+    /// The one to change.
+    agent: Option<AgentProfile>,
+    answers: bool,
+    path: String,
+    kinds: [AgentKind; 2],
+}
+
+#[derive(Template)]
+#[template(path = "answer.html")]
+struct AnswerPage {
+    agent: AgentProfile,
+    before: String,
+    runs: u32,
+}
+
+pub fn encode(text: &str) -> String {
+    utf8_percent_encode(text, NON_ALPHANUMERIC).to_string()
+}
+
+/// Which agent a folder is chosen for, on the way through the pages. All empty
+/// in the setup.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Target {
+    /// The id of the one to change.
+    pub agent: String,
+    pub name: String,
+    pub kind: String,
+}
+
+impl Target {
+    pub fn is_first(&self) -> bool {
+        self.agent.is_empty() && self.name.is_empty() && self.kind.is_empty()
+    }
+
+    pub fn which(&self) -> Result<Which, Refused> {
+        if self.is_first() {
+            return Ok(Which::First);
+        }
+        if !self.agent.is_empty() {
+            let id = self.agent.parse().map(Which::Existing);
+            return id.map_err(|_| Refused::Invalid("這個 agent 已經不存在。".into()));
+        }
+        let kind = AgentKind::parse(&self.kind).map(Which::New);
+        kind.ok_or_else(|| Refused::Invalid("請選擇平台。".into()))
+    }
+
+    /// To add to a link that has a path.
+    pub fn query(&self) -> String {
+        let fields = [
+            ("agent", &self.agent),
+            ("name", &self.name),
+            ("kind", &self.kind),
+        ];
+        let fields = fields.into_iter().filter(|(_, value)| !value.is_empty());
+        fields
+            .map(|(name, value)| format!("&{name}={}", encode(value)))
+            .collect()
+    }
+
+    /// Where the agent is changed.
+    pub fn page(&self, path: &str) -> String {
+        format!("agent?path={}{}", encode(path), self.query())
+    }
+
+    /// Where the owner came from.
+    fn back(&self) -> String {
+        if self.is_first() {
+            "./".into()
+        } else {
+            self.page("")
+        }
+    }
 }
 
 pub fn show(page: &impl Template) -> Response {
@@ -653,7 +811,7 @@ pub async fn setup(
     let o = shared.engine.overview().await?;
     let next = o.next_step();
     if next == Some(Step::Environment) {
-        shared.engine.go_on_checking();
+        shared.engine.go_on_checking().await?;
     }
     let name = |step| match step {
         Step::Agent => ("agent", "選擇 agent"),
@@ -703,7 +861,7 @@ pub async fn status(
         approvals: o
             .approvals
             .iter()
-            .map(|a| ApprovalView::new(&a.request, ApprovalState::Pending))
+            .map(|a| ApprovalView::new(&a.request, a.agent.as_deref(), ApprovalState::Pending))
             .collect(),
         recent: recent.iter().map(RunView::new).collect(),
     }))
@@ -732,11 +890,14 @@ pub async fn history(
 }
 
 #[derive(Deserialize)]
-pub struct Which {
+pub struct WhichRun {
     id: i64,
 }
 
-pub async fn run(State(shared): Console, Query(which): Query<Which>) -> Result<Response, Failed> {
+pub async fn run(
+    State(shared): Console,
+    Query(which): Query<WhichRun>,
+) -> Result<Response, Failed> {
     let Some(RunDetails {
         run,
         messages,
@@ -751,7 +912,7 @@ pub async fn run(State(shared): Console, Query(which): Query<Which>) -> Result<R
         messages: messages.into_iter().map(|m| m.into_exposed()).collect(),
         approvals: approvals
             .iter()
-            .map(|(request, state)| ApprovalView::new(request, *state))
+            .map(|(request, state)| ApprovalView::new(request, run.agent.as_deref(), *state))
             .collect(),
     }))
 }
@@ -761,7 +922,7 @@ pub async fn settings(
     Extension(session): Session,
     headers: HeaderMap,
 ) -> Result<Response, Failed> {
-    shared.engine.watch_agent();
+    shared.engine.watch_platforms();
     let o = shared.engine.overview().await?;
     let flash = take_flash(&shared, &session, &headers);
     let (autostart, program) = shared.engine.autostart().await;
@@ -779,6 +940,8 @@ pub async fn settings(
 pub struct Browse {
     #[serde(default)]
     path: String,
+    #[serde(flatten)]
+    target: Target,
     #[serde(default)]
     hidden: Option<String>,
 }
@@ -795,15 +958,73 @@ pub async fn folders(
         flash: take_flash(&shared, &session, &headers),
         folders,
         with_hidden,
+        target: browse.target,
     }))
 }
 
-pub fn confirm_working_dir(agent: AgentKind, report: &DirReport) -> Response {
+/// Adds an agent, or changes the one with the id.
+pub async fn agent(
+    State(shared): Console,
+    Extension(session): Session,
+    Query(Browse {
+        path, mut target, ..
+    }): Query<Browse>,
+    headers: HeaderMap,
+) -> Result<Response, Failed> {
+    let o = shared.engine.overview().await?;
+    let found = |id: i64| o.agents.iter().find(|agent| agent.id == id);
+    let agent = target.agent.parse().ok().and_then(found);
+    let mut path = path;
+    match agent {
+        Some(agent) => {
+            if target.name.is_empty() {
+                target.name = agent.name.clone();
+            }
+            if path.is_empty() {
+                path = agent.working_dir.to_string_lossy().into_owned();
+            }
+            target.kind = String::new();
+        }
+        None if !target.agent.is_empty() => return Ok(StatusCode::NOT_FOUND.into_response()),
+        None if AgentKind::parse(&target.kind).is_none() => {
+            let used = o.platforms.iter().find(|p| p.used);
+            target.kind = used.map_or("claude", |p| p.kind.as_str()).into();
+        }
+        None => {}
+    }
+    Ok(show(&AgentPage {
+        flash: take_flash(&shared, &session, &headers),
+        answers: agent.is_some() && agent.map(|a| a.id) == o.agent.as_ref().map(|a| a.id),
+        agent: agent.cloned(),
+        target,
+        path,
+        kinds: AgentKind::ALL,
+    }))
+}
+
+/// Before runs are stopped to let another agent answer.
+pub async fn confirm_answer(shared: &Shared, agent: i64, runs: u32) -> Response {
+    let o = match shared.engine.overview().await {
+        Ok(o) => o,
+        Err(error) => return Failed(error).into_response(),
+    };
+    let Some(agent) = o.agents.into_iter().find(|a| a.id == agent) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    show(&AnswerPage {
+        agent,
+        before: o.agent.map(|a| a.name).unwrap_or_default(),
+        runs,
+    })
+}
+
+pub fn confirm_working_dir(agent: AgentKind, report: &DirReport, target: Target) -> Response {
     show(&WorkingDirPage {
         flash: Flash::default(),
         agent,
         path: report.path.to_string_lossy().into_owned(),
         project_files: report.project_files.clone(),
         broad: report.broad,
+        target,
     })
 }

@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% import "macros.html" as macros %}
+{% block title %}{% if agent.is_some() %}修改 agent{% else %}新增 agent{% endif %}{% endblock %}
+{% block nav %}{% call macros::nav("") %}{% endcall %}{% endblock %}
+{% block content %}
+<h1>{% if agent.is_some() %}修改 agent{% else %}新增 agent{% endif %}</h1>
+{% call macros::flash(flash) %}{% endcall %}
+<div class="warning"><p><strong>Agent 之間目前沒有隔離。</strong>不同的工作目錄不會限制它們能讀取的檔案，一個 agent 可能讀得到另一個 agent 的資料。</p></div>
+<form method="post" action="working-dir">
+{% if agent.is_some() %}<input type="hidden" name="agent" value="{{ target.agent }}">{% endif %}
+<label>名稱<input type="text" name="name" required maxlength="40" autocomplete="off" value="{{ target.name }}"></label>
+{% if let Some(agent) = agent.as_ref() %}<p>平台：{{ self::kind_name(agent.kind.as_str()) }}<br><span class="muted">平台不能更改。需要另一個平台時，請新增 agent。</span></p>
+{% else %}<p>平台</p>
+{% for kind in kinds %}<label class="check"><input type="radio" name="kind" value="{{ kind.as_str() }}"{% if target.kind == kind.as_str() %} checked{% endif %}>{{ kind.name() }}</label>
+{% endfor %}{% endif %}
+<label>工作目錄的絕對路徑<input type="text" name="path" required value="{{ path }}"></label>
+<div class="row"><button>儲存</button> <button class="plain" formaction="folders" formmethod="get" formnovalidate>瀏覽資料夾…</button> <a href="settings">取消</a></div>
+</form>
+<p class="muted">更換工作目錄後，下一則訊息會開始新的對話。</p>
+{% if let Some(agent) = agent.as_ref() %}<section><h2>移除 agent</h2>
+{% if answers %}<p>這個 agent 正在回覆官方帳號。請先在<a href="settings">設定</a>改由其他 agent 回覆，才能移除。</p>
+{% else %}<p>執行紀錄會保留。不會刪除工作目錄中的檔案，也不會登出平台。</p>
+<form method="post" action="remove-agent"><input type="hidden" name="agent" value="{{ agent.id }}">
+<label class="check"><input type="checkbox" name="confirmed" value="yes" required>我了解移除後需要重新建立</label>
+<button class="danger">移除「{{ agent.name }}」</button></form>{% endif %}</section>{% endif %}
+{% endblock %}

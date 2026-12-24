@@ -31,6 +31,9 @@ pub struct RunRecord {
     pub finished_at: Option<SystemTime>,
     /// Tool servers that it had to do without.
     pub missing: Vec<ToolServer>,
+    /// The name of the agent. Runs of old versions have none.
+    pub agent: Option<String>,
+    pub agent_removed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,8 +54,10 @@ pub struct RunDetails {
     pub approvals: Vec<(ApprovalRequest, ApprovalState)>,
 }
 
-const SELECT: &str = "SELECT runs.id, state, body, created_at, started_at, finished_at
-     FROM runs JOIN events ON events.id = runs.event_id";
+const SELECT: &str = "SELECT runs.id, state, body, runs.created_at, started_at, finished_at,
+            coalesce(agents.name, removed_agent), agents.name IS NULL AND removed_agent IS NOT NULL
+     FROM runs JOIN events ON events.id = runs.event_id
+               LEFT JOIN agents ON agents.id = runs.agent_id";
 
 impl Store {
     /// The newest first, starting below the id `before` if it is given.
@@ -137,6 +142,8 @@ fn read_run(row: &Row<'_>) -> rusqlite::Result<RunRecord> {
         started_at: row.get::<_, Option<i64>>(4)?.map(time),
         finished_at: row.get::<_, Option<i64>>(5)?.map(time),
         missing: Vec::new(),
+        agent: row.get(6)?,
+        agent_removed: row.get(7)?,
     })
 }
 

@@ -300,7 +300,7 @@ impl Broker {
             shown.insert(request.request.id.clone(), now);
             return Ok(true);
         };
-        let message = approval::message(&request.request);
+        let message = approval::message(&request.request, request.agent.as_deref());
         let is_push = ticket.is_none();
         let result = match ticket {
             Some(ticket) => channel.reply(ticket.handle, &message).await,

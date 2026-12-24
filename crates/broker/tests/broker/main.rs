@@ -9,11 +9,11 @@ use std::{
 };
 
 use async_trait::async_trait;
-use homepigeon_broker::{Broker, Limits, WORKING_DIR};
+use homepigeon_broker::{Broker, Limits};
 use homepigeon_core::{
     agent::{
-        Agent, AgentError, AgentInfo, ApprovalId, ApprovalRequest, Decision, RunHost, RunOutcome,
-        RunRequest, SessionId,
+        Agent, AgentError, AgentInfo, ApprovalId, ApprovalRequest, Decision, Platforms, RunHost,
+        RunOutcome, RunRequest, SessionId,
     },
     channel::{
         ChannelId, ChatId, ChatKind, EventId, EventSink, Inbound, InboundBody, ReplyHandle,
@@ -22,7 +22,7 @@ use homepigeon_core::{
     sensitive::Sensitive,
     testing::FakeChannel,
 };
-use homepigeon_store::{Gatekeeper, Store};
+use homepigeon_store::{Choice, Gatekeeper, Saved, Store};
 use tokio::{sync::Notify, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
@@ -129,12 +129,30 @@ impl Agent for ScriptedAgent {
     }
 }
 
+/// One agent for each kind that the tests use.
+struct Programs {
+    main: Arc<ScriptedAgent>,
+    other: Arc<ScriptedAgent>,
+}
+
+impl Platforms for Programs {
+    fn get(&self, kind: &str) -> Option<Arc<dyn Agent>> {
+        match kind {
+            "main" => Some(self.main.clone()),
+            "other" => Some(self.other.clone()),
+            _ => None,
+        }
+    }
+}
+
 struct Fixture {
     dir: tempfile::TempDir,
     work: tempfile::TempDir,
     store: Arc<Store>,
     gatekeeper: Gatekeeper,
     agent: Arc<ScriptedAgent>,
+    /// Does not answer before it is chosen.
+    other: Arc<ScriptedAgent>,
     channel: Arc<FakeChannel>,
     limits: Limits,
     broker: Option<Arc<Broker>>,
@@ -156,6 +174,7 @@ impl Fixture {
             dir,
             store,
             agent: Arc::default(),
+            other: Arc::default(),
             channel: Arc::new(FakeChannel::new("line")),
             limits,
             broker: None,
@@ -163,15 +182,30 @@ impl Fixture {
             events: Mutex::default(),
             work,
         };
-        f.work_in(f.work.path());
+        let line = ChannelId::new("line");
+        f.add("甲", "main", Some(&line));
         f.start();
         f.pair("me").await;
         f
     }
 
     fn work_in(&self, dir: &Path) {
-        let dir = dir.to_str().unwrap();
-        self.store.set_setting(WORKING_DIR, dir).unwrap();
+        let saved = self.store.change_agent(1, "甲", dir).unwrap();
+        assert_eq!(saved, Saved::Done(1));
+    }
+
+    fn add(&self, name: &str, kind: &str, first_for: Option<&ChannelId>) -> i64 {
+        let dir = self.work.path();
+        match self.store.add_agent(name, kind, dir, first_for).unwrap() {
+            Saved::Done(id) => id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn choose(&self, agent: i64) -> Choice {
+        let broker = self.broker.as_ref().unwrap();
+        let line = ChannelId::new("line");
+        broker.choose_agent(line, agent, true).await.unwrap()
     }
 
     fn start(&mut self) {
@@ -179,7 +213,10 @@ impl Fixture {
         let broker = Arc::new(Broker::new(
             self.store.clone(),
             self.gatekeeper.clone(),
-            self.agent.clone(),
+            Arc::new(Programs {
+                main: self.agent.clone(),
+                other: self.other.clone(),
+            }),
             vec![self.channel.clone()],
             self.limits,
         ));
@@ -342,7 +379,7 @@ async fn stop_and_status_do_not_wait() {
     f.say("/stop").await;
     f.expect(&["目前沒有執行中"]).await;
     f.say("/status").await;
-    f.expect(&["目前沒有執行中的工作\n排隊中：0 則\n等待核准：否"])
+    f.expect(&["目前沒有執行中的工作\n排隊中：0 則\n等待核准：否\nAgent：甲"])
         .await;
     f.say("hang").await;
     f.runs(1).await;
@@ -374,9 +411,11 @@ async fn a_full_queue_refuses_messages() {
 #[tokio::test]
 async fn the_agent_never_runs_without_a_usable_directory() {
     let f = Fixture::new().await;
-    f.sql().execute("DELETE FROM settings", []).unwrap();
+    f.sql().execute("DELETE FROM channel_agents", []).unwrap();
     f.say("a").await;
-    f.expect(&["尚未選擇工作目錄"]).await;
+    f.expect(&["尚未完成 agent 的設定"]).await;
+    let sql = "INSERT INTO channel_agents (channel_id, agent_id) VALUES ('line', 1)";
+    f.sql().execute(sql, []).unwrap();
     f.work_in(&f.work.path().join("gone"));
     f.say("b").await;
     f.expect(&["找不到選定的工作目錄"]).await;
@@ -391,7 +430,7 @@ async fn another_directory_means_a_new_conversation() {
     let other = tempfile::tempdir().unwrap();
     f.work_in(other.path());
     f.say("b").await;
-    let answers = f.expect(&["（工作目錄或 agent 已變更"]).await;
+    let answers = f.expect(&["（工作目錄已變更"]).await;
     assert!(answers[0].ends_with("echo b"));
     f.say("c").await;
     f.expect(&["echo c"]).await;
@@ -487,4 +526,62 @@ async fn unpairing_stops_the_run() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert_eq!(f.outbox().len(), 0);
+}
+
+#[tokio::test]
+async fn another_agent_starts_only_after_the_one_before_has_ended() {
+    for (prompt, stopped) in [("hang", 2), ("stubborn", 2), ("ask x", 2), ("", 0)] {
+        let f = Fixture::new().await;
+        // The same program, so that a mixed-up conversation would show.
+        let next = f.add("乙", "main", None);
+        f.say("before").await;
+        f.expect(&["echo before"]).await;
+        if !prompt.is_empty() {
+            f.say(prompt).await;
+            f.runs(2).await;
+            f.say("queued").await;
+            f.expect(&["已排隊"]).await;
+        }
+        assert_eq!(f.choose(next).await, Choice::Changed(stopped));
+        f.say("hi").await;
+        let answer = f.expect(&["（現在由「乙」回覆，這是新的對話。"]).await;
+        assert!(answer[0].ends_with("\n\necho hi"), "{answer:?}");
+        assert_eq!(answer[0].contains("先前的 2 個工作已停止"), stopped == 2);
+        f.say("again").await;
+        f.expect(&["echo again"]).await;
+
+        let sessions = f.sessions_seen();
+        let first = sessions.len() - 2;
+        assert_eq!(sessions[first], None);
+        assert_eq!(sessions[first + 1], Some(format!("session-{}", first + 1)));
+        let seen = f.agent.seen.lock().unwrap();
+        assert!(seen.iter().all(|run| run.0 != "queued"));
+    }
+}
+
+#[tokio::test]
+async fn coming_back_to_an_agent_starts_a_new_conversation() {
+    let mut f = Fixture::new().await;
+    let next = f.add("乙", "other", None);
+    f.say("a").await;
+    f.expect(&["echo a"]).await;
+    f.choose(next).await;
+    f.say("b").await;
+    f.expect(&["（現在由「乙」回覆"]).await;
+    f.say("/status").await;
+    let status = f.expect(&["目前沒有執行中"]).await;
+    assert!(status[0].ends_with("Agent：乙"));
+    // The one that answers now goes on.
+    assert_eq!(f.choose(next).await, Choice::Same);
+    f.shut_down().await;
+    f.start();
+    f.say("c").await;
+    f.expect(&["echo c"]).await;
+    f.choose(1).await;
+    f.say("d").await;
+    f.expect(&["（現在由「甲」回覆"]).await;
+    assert_eq!(f.sessions_seen(), [None, None]);
+    let other: Vec<_> = f.other.seen.lock().unwrap().clone();
+    assert_eq!(other[0].1, None);
+    assert_eq!(other[1].1.as_deref(), Some("session-1"));
 }

@@ -36,6 +36,8 @@ pub struct Flash {
     pub text: String,
     /// What was typed, to correct it. Never a secret.
     pub input: String,
+    /// The kind of the agent program, if it was the path of one.
+    pub about: &'static str,
 }
 
 struct Session {

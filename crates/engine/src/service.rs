@@ -16,7 +16,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{Engine, LINE_ACCOUNT, RETRY, Refused, lock, settings::LineAccount};
+use crate::{Engine, LINE_ACCOUNT, LINE_CHANNEL, RETRY, Refused, lock, settings::LineAccount};
 
 /// For connections that do not end on their own.
 const CLOSING: Duration = Duration::from_secs(5);
@@ -116,7 +116,7 @@ impl Engine {
             return Some("無法準備連線到 LINE。".into());
         };
         let channel = Arc::new(LineChannel::new(
-            ChannelId::new("line"),
+            ChannelId::new(LINE_CHANNEL),
             credentials.channel_secret,
             client,
             listener,
@@ -124,7 +124,7 @@ impl Engine {
         let broker = Arc::new(Broker::new(
             self.store.clone(),
             self.gatekeeper.clone(),
-            self.agent.clone(),
+            self.programs.clone(),
             vec![channel.clone()],
             Limits::default(),
         ));

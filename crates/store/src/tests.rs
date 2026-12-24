@@ -211,7 +211,8 @@ fn add_run(store: &Store, n: i64, state: &str, at: i64, text: &str) {
         store,
         &format!(
             "INSERT INTO events VALUES ({n}, 'line', 'e{n}', 'u', 'u', 'text', '{text}', 'tok', {at}, {at}, {at});
-             INSERT INTO runs VALUES ({n}, {n}, 'line', 'u', '{state}', 's', NULL, {at}, {at}, {finished});
+             INSERT INTO runs (id, event_id, channel_id, chat_id, state, session_id, error,
+                               created_at, started_at, finished_at) VALUES ({n}, {n}, 'line', 'u', '{state}', 's', NULL, {at}, {at}, {finished});
              INSERT INTO outbox VALUES ({n}, {n}, 'line', 'u', '{text}', 'delivered', 0, 0, {at}, {at});
              INSERT INTO approvals VALUES ('a{n}', {n}, 'Bash', '{text}', 'allowed', {at}, {at});"
         ),

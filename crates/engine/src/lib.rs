@@ -1,10 +1,11 @@
 //! Puts the parts together: runs the channel, the agent and the tunnel as the
 //! settings say, and changes those settings for the local console.
 
-mod agent;
+mod agents;
 mod environment;
 mod folders;
 mod overview;
+mod platform;
 mod public;
 mod rich_menu;
 mod service;
@@ -13,7 +14,7 @@ mod settings;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use homepigeon_autostart::Autostart;
@@ -30,17 +31,20 @@ use homepigeon_store::{
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::{CurrentAgent, SignIn};
+use crate::platform::Programs;
 pub use crate::{
-    agent::{AgentKind, AgentState},
+    agents::Which,
     environment::{Environment, Finding, Item},
     folders::{Folder, Folders},
     overview::{Overview, Step},
+    platform::{AgentKind, AgentState, Platform},
     public::{Download, PublicKind, PublicSettings, PublicState},
     service::LineState,
     settings::{DirReport, LineAccount},
 };
 
+/// The one official account there is.
+const LINE_CHANNEL: &str = "line";
 const LINE_ACCOUNT: &str = "line_account";
 #[cfg(target_os = "linux")]
 const SECRETS_IN_FILE: &str = "secrets_in_file";
@@ -78,7 +82,8 @@ impl Refused {
 pub struct Fakes {
     pub line_api: String,
     pub secrets: Result<Arc<dyn SecretStore>, SecretError>,
-    pub agent: Arc<dyn Agent>,
+    /// In the order of [`AgentKind::ALL`].
+    pub agents: [Arc<dyn Agent>; 2],
     pub tunnel: Arc<dyn Tunnel>,
 }
 
@@ -87,10 +92,7 @@ pub struct Engine {
     store: Arc<Store>,
     dir: PathBuf,
     gatekeeper: Gatekeeper,
-    agent: Arc<CurrentAgent>,
-    /// Held during a check, with the time when the last one ended.
-    agent_check: tokio::sync::Mutex<Option<Instant>>,
-    sign_in: Mutex<SignIn>,
+    programs: Arc<Programs>,
     environment: Mutex<Environment>,
     fakes: Option<Fakes>,
     secrets: tokio::sync::Mutex<Option<Arc<dyn SecretStore>>>,
@@ -133,14 +135,12 @@ impl Engine {
         autostart: Autostart,
         fakes: Option<Fakes>,
     ) -> Result<Self, StoreError> {
-        let agent = fakes.as_ref().map(|fakes| fakes.agent.clone());
+        let agents = fakes.as_ref().map(|fakes| fakes.agents.clone());
         Ok(Self {
             autostart,
             gatekeeper: Gatekeeper::new(store.clone(), PAIRED_NOTICE)?,
             environment: Mutex::new(Environment::of(&approver)),
-            agent: Arc::new(CurrentAgent::new(store.clone(), approver, agent)),
-            agent_check: tokio::sync::Mutex::default(),
-            sign_in: Mutex::default(),
+            programs: Arc::new(Programs::new(&store, &approver, agents)),
             store,
             dir,
             fakes,
@@ -162,11 +162,7 @@ impl Engine {
         tokio::join!(
             async {
                 tokio::select! {
-                    result = self.check_agent() => {
-                        if let Err(error) = result {
-                            tracing::error!(%error, "the agent could not be checked");
-                        }
-                    }
+                    () = self.check_platforms() => {}
                     () = shutdown.cancelled() => {}
                 }
             },

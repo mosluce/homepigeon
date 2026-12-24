@@ -80,7 +80,8 @@ pub fn parse_tap(action: &str) -> Option<(ApprovalId, Decision)> {
     Some((ApprovalId::new(id), decision))
 }
 
-pub fn message(request: &ApprovalRequest) -> Outbound {
+/// `agent` is the name of the one that asks.
+pub fn message(request: &ApprovalRequest, agent: Option<&str>) -> Outbound {
     let button = |label: &str, action: &str| Button {
         label: label.into(),
         action: Sensitive::new(format!("{action}{}", request.id.as_str())),
@@ -89,7 +90,7 @@ pub fn message(request: &ApprovalRequest) -> Outbound {
     let (tool, _) = shorten(&visible(&request.tool), MAX_TOOL);
     Outbound {
         note: (!whole).then(|| text::SHORTENED.to_string()),
-        text: Sensitive::new(format!("{}{tool}\n\n{input}", text::ASKS)),
+        text: Sensitive::new(format!("{}{tool}\n\n{input}", text::asks(agent))),
         buttons: vec![button(text::ALLOW, ALLOW), button(text::DENY, DENY)],
     }
 }
@@ -151,11 +152,12 @@ mod tests {
     use super::*;
 
     fn shown(tool: &str, input: &str) -> Outbound {
-        message(&ApprovalRequest {
+        let request = ApprovalRequest {
             id: ApprovalId::new("id"),
             tool: tool.into(),
             input: Sensitive::new(input.into()),
-        })
+        };
+        message(&request, Some("程式"))
     }
 
     #[test]
@@ -167,6 +169,7 @@ mod tests {
         assert!(message.text.expose().ends_with(
             "Bash\n\ntimeout：5\ndescription：harmless\ncommand：rm -rf \"$HOME\"\n*_x_*"
         ));
+        assert!(message.text.expose().starts_with("「程式」需要你的同意"));
         assert_eq!(message.note, None);
         let actions: Vec<_> = message.buttons.iter().map(|b| b.action.expose()).collect();
         assert_eq!(actions, ["allow:id", "deny:id"]);

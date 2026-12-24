@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use homepigeon_autostart::{Autostart, State};
-use homepigeon_broker::{PUSH, Push, WORKING_DIR};
+use homepigeon_broker::{PUSH, Push};
 use homepigeon_channel_line::client::ApiError;
 use homepigeon_core::{agent::ApprovalId, sensitive::Sensitive};
 use homepigeon_store::{RunDetails, RunRecord, StartPairingError, Store, secrets::SecretName};
@@ -75,7 +75,7 @@ impl Engine {
             })
     }
 
-    pub async fn inspect_dir(&self, path: &str) -> Result<DirReport, Refused> {
+    pub(crate) async fn inspect_dir(&self, path: &str) -> Result<DirReport, Refused> {
         let path = PathBuf::from(unquote(path));
         if !path.is_absolute() {
             return Err(Refused::invalid("請填入完整的絕對路徑。"));
@@ -88,14 +88,6 @@ impl Engine {
             .await
             .expect("looking at a directory does not panic")
             .ok_or_else(|| Refused::invalid("找不到這個資料夾，請先建立它。"))
-    }
-
-    /// Only call this after the owner saw the report and agreed.
-    pub async fn set_working_dir(&self, path: &str) -> Result<(), Refused> {
-        let path = self.inspect_dir(path).await?.path;
-        self.db(move |store| store.set_setting(WORKING_DIR, &path.to_string_lossy()))
-            .await?;
-        Ok(())
     }
 
     /// Saves the credentials if LINE accepts the token. Another account than

@@ -11,13 +11,13 @@ use axum::{
 use homepigeon_broker::Push;
 use homepigeon_core::{agent::ApprovalId, sensitive::Sensitive};
 use homepigeon_engine::{AgentKind, PublicKind, Refused};
-use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use homepigeon_store::Choice;
 use serde::Deserialize;
 
 use crate::{
     Shared,
     auth::{Flash, SessionId},
-    pages,
+    pages::{self, Target, encode},
 };
 
 type Console = State<Arc<Shared>>;
@@ -34,7 +34,7 @@ pub fn finish(
         Ok(text) => Flash {
             error: false,
             text: text.into(),
-            input: String::new(),
+            ..Flash::default()
         },
         Err(error) => {
             if matches!(error, Refused::Store(_)) {
@@ -44,6 +44,7 @@ pub fn finish(
                 error: true,
                 text: error.to_string(),
                 input,
+                about: "",
             }
         }
     };
@@ -81,14 +82,8 @@ pub async fn environment(
     // The page shows how it goes.
     let result = match form.action.as_str() {
         "continue" => shared.engine.confirm_environment().await,
-        "skip" => {
-            shared.engine.skip_check();
-            Ok(())
-        }
-        _ => {
-            shared.engine.check_again();
-            Ok(())
-        }
+        "skip" => shared.engine.skip_check().await,
+        _ => shared.engine.check_again().await,
     };
     finish_setting(&shared, &session, result.map(|()| ""), String::new()).await
 }
@@ -110,8 +105,43 @@ pub async fn choose_agent(
     finish_setting(&shared, &session, result.map(|()| ""), String::new()).await
 }
 
+/// Goes back to the setup only if that is about the same program.
+async fn finish_platform(
+    shared: &Shared,
+    session: &SessionId,
+    kind: AgentKind,
+    result: Result<&str, Refused>,
+    input: String,
+) -> Response {
+    let in_setup = match shared.engine.overview().await {
+        Ok(overview) => overview.next_step().is_some() && overview.agent_kind == Some(kind),
+        Err(_) => false,
+    };
+    let page = if in_setup { "setup" } else { "settings" };
+    match result {
+        Err(error) if !input.is_empty() => {
+            let flash = Flash {
+                error: true,
+                text: error.to_string(),
+                input,
+                about: kind.as_str(),
+            };
+            shared.access.set_flash(session, flash);
+            Redirect::to(page).into_response()
+        }
+        result => finish(shared, session, result, input, page),
+    }
+}
+
+fn unknown_platform(shared: &Shared, session: &SessionId) -> Response {
+    let result = Err::<&str, _>(Refused::Invalid("請選擇平台。".into()));
+    finish(shared, session, result, String::new(), "settings")
+}
+
 #[derive(Deserialize)]
 pub struct SignInForm {
+    #[serde(default)]
+    kind: String,
     action: String,
 }
 
@@ -120,74 +150,134 @@ pub async fn sign_in(
     Extension(session): Session,
     Form(form): Form<SignInForm>,
 ) -> Response {
+    let Some(kind) = AgentKind::parse(&form.kind) else {
+        return unknown_platform(&shared, &session);
+    };
     let result = if form.action == "start" {
-        shared.engine.start_sign_in().await
+        shared.engine.start_sign_in(kind).await
     } else {
-        shared.engine.cancel_sign_in();
+        shared.engine.cancel_sign_in(kind);
         Ok(())
     };
-    finish_setting(&shared, &session, result.map(|()| ""), String::new()).await
+    finish_platform(&shared, &session, kind, result.map(|()| ""), String::new()).await
 }
 
 #[derive(Deserialize)]
-pub struct AgentForm {
-    /// Empty to check again.
+pub struct PlatformForm {
+    #[serde(default)]
+    kind: String,
+    /// Empty to look for it, also for the first time.
     #[serde(default)]
     program: String,
 }
 
-pub async fn agent(
+pub async fn platform(
     State(shared): Console,
     Extension(session): Session,
-    Form(form): Form<AgentForm>,
+    Form(form): Form<PlatformForm>,
 ) -> Response {
+    let Some(kind) = AgentKind::parse(&form.kind) else {
+        return unknown_platform(&shared, &session);
+    };
     let result = if form.program.trim().is_empty() {
-        shared.engine.check_agent().await.map(|()| "")
+        shared.engine.check_platform(kind);
+        Ok("")
     } else {
-        let set = shared.engine.set_agent(&form.program).await;
+        let set = shared.engine.set_program(kind, &form.program).await;
         set.map(|()| "已改用這個程式。")
     };
-    finish_setting(&shared, &session, result, form.program).await
+    finish_platform(&shared, &session, kind, result, form.program).await
 }
 
 #[derive(Deserialize)]
 pub struct WorkingDirForm {
     path: String,
+    #[serde(flatten)]
+    target: Target,
     /// The risk was shown and accepted.
     #[serde(default)]
     confirmed: Option<String>,
 }
 
+/// Saves an agent. The directory is what the owner has to agree to.
 pub async fn working_dir(
     State(shared): Console,
     Extension(session): Session,
     Form(form): Form<WorkingDirForm>,
 ) -> Response {
-    let result = if form.confirmed.is_some() {
-        shared.engine.set_working_dir(&form.path).await
-    } else {
-        match shared.engine.inspect_dir(&form.path).await {
-            Ok(report) => {
-                // The page says what the agent may do there.
-                let kind = shared
-                    .engine
-                    .overview()
-                    .await
-                    .ok()
-                    .and_then(|o| o.agent_kind);
-                return pages::confirm_working_dir(kind.unwrap_or(AgentKind::Claude), &report);
+    let (engine, target) = (&shared.engine, &form.target);
+    let which = target.which();
+    let result = match which {
+        Ok(which) => match engine.inspect_agent(which, &target.name, &form.path).await {
+            Ok((kind, Some(report))) if form.confirmed.is_none() => {
+                return pages::confirm_working_dir(kind, &report, form.target);
             }
+            Ok(_) => engine.save_agent(which, &target.name, &form.path).await,
             Err(error) => Err(error),
-        }
+        },
+        Err(error) => Err(error),
     };
-    let result = result.map(|()| "已設定工作目錄。");
-    finish_setting(&shared, &session, result, form.path).await
+    if target.is_first() {
+        let result = result.map(|()| "已設定工作目錄。");
+        return finish_setting(&shared, &session, result, form.path).await;
+    }
+    let page = match &result {
+        Ok(()) => "settings".to_string(),
+        Err(_) => target.page(&form.path),
+    };
+    let result = result.map(|()| "已儲存 agent。");
+    finish(&shared, &session, result, String::new(), &page)
+}
+
+#[derive(Deserialize)]
+pub struct WhichAgent {
+    #[serde(default)]
+    agent: i64,
+    #[serde(default)]
+    confirmed: Option<String>,
+}
+
+/// Chooses the agent that answers the official account.
+pub async fn answer(
+    State(shared): Console,
+    Extension(session): Session,
+    Form(form): Form<WhichAgent>,
+) -> Response {
+    let consent = form.confirmed.is_some();
+    let result = match shared.engine.answer_with(form.agent, consent).await {
+        Ok(Choice::WouldStop(runs)) => {
+            return pages::confirm_answer(&shared, form.agent, runs).await;
+        }
+        Ok(Choice::Same) => Ok("原本就由這個 agent 回覆，沒有變更。".to_string()),
+        Ok(Choice::Changed(0)) => Ok("已更換回覆的 agent，下一則訊息會開始新的對話。".into()),
+        Ok(Choice::Changed(runs)) => Ok(format!(
+            "已更換回覆的 agent，並停止 {runs} 個工作。下一則訊息會開始新的對話。"
+        )),
+        Ok(Choice::Gone) => Err(Refused::Invalid("這個 agent 已經不存在。".into())),
+        Err(error) => Err(error),
+    };
+    finish_setting(&shared, &session, result, String::new()).await
+}
+
+pub async fn remove_agent(
+    State(shared): Console,
+    Extension(session): Session,
+    Form(form): Form<WhichAgent>,
+) -> Response {
+    let result = match form.confirmed {
+        Some(_) => shared.engine.remove_agent(form.agent).await,
+        None => Err(Refused::Invalid("請先勾選確認。".into())),
+    };
+    let result = result.map(|()| "已移除 agent，它的檔案與紀錄都保留。");
+    finish(&shared, &session, result, String::new(), "settings")
 }
 
 #[derive(Deserialize)]
 pub struct NewFolderForm {
     parent: String,
-    name: String,
+    folder: String,
+    #[serde(flatten)]
+    target: Target,
 }
 
 pub async fn new_folder(
@@ -195,14 +285,14 @@ pub async fn new_folder(
     Extension(session): Session,
     Form(form): Form<NewFolderForm>,
 ) -> Response {
-    let created = shared.engine.create_folder(&form.parent, &form.name).await;
+    let created = shared
+        .engine
+        .create_folder(&form.parent, &form.folder)
+        .await;
     let show = created.as_ref().unwrap_or(&form.parent);
-    let page = format!(
-        "folders?path={}",
-        utf8_percent_encode(show, NON_ALPHANUMERIC)
-    );
+    let page = format!("folders?path={}{}", encode(show), form.target.query());
     let result = created.map(|_| "已建立資料夾。");
-    finish(&shared, &session, result, form.name, &page)
+    finish(&shared, &session, result, form.folder, &page)
 }
 
 #[derive(Deserialize)]

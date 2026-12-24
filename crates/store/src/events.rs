@@ -89,7 +89,8 @@ impl Store {
     }
 
     /// Marks an event as handled and queues its run in one step, so a crash
-    /// can neither lose the run nor queue it twice. If other work goes first,
+    /// can neither lose the run nor queue it twice. It belongs to the agent that
+    /// answers in the channel now. If other work goes first,
     /// `notice` is left in the outbox.
     pub fn queue_run(&self, event: i64, limit: u32, notice: &str) -> Result<Queueing> {
         let now = unix_millis(SystemTime::now());
@@ -110,8 +111,11 @@ impl Store {
             return Ok(Queueing::Full);
         }
         transaction.execute(
-            "INSERT INTO runs (event_id, channel_id, chat_id, state, created_at)
-             SELECT id, channel_id, chat_id, 'queued', ?2 FROM events WHERE id = ?1",
+            "INSERT INTO runs (event_id, channel_id, chat_id, state, created_at, agent_id)
+             SELECT id, channel_id, chat_id, 'queued', ?2,
+                    (SELECT agent_id FROM channel_agents
+                     WHERE channel_agents.channel_id = events.channel_id)
+             FROM events WHERE id = ?1",
             params![event, now],
         )?;
         let run = transaction.last_insert_rowid();
@@ -136,8 +140,11 @@ impl Store {
         let mut connection = self.connection();
         let transaction = connection.transaction()?;
         transaction.execute(
-            "INSERT INTO runs (event_id, channel_id, chat_id, state, created_at)
-             SELECT id, channel_id, chat_id, 'queued', ?1 FROM events
+            "INSERT INTO runs (event_id, channel_id, chat_id, state, created_at, agent_id)
+             SELECT id, channel_id, chat_id, 'queued', ?1,
+                    (SELECT agent_id FROM channel_agents
+                     WHERE channel_agents.channel_id = events.channel_id)
+             FROM events
              WHERE processed_at IS NULL AND kind = 'text' AND occurred_at < ?2",
             params![now, before],
         )?;

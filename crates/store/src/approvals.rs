@@ -17,6 +17,8 @@ use crate::{Result, Store, events::mark_handled, runs::is_running, unix_millis};
 pub struct PendingApproval {
     pub request: ApprovalRequest,
     pub run: i64,
+    /// The name of the agent that asks.
+    pub agent: Option<String>,
     pub channel: ChannelId,
     pub chat: ChatId,
 }
@@ -48,8 +50,9 @@ impl Store {
     pub fn pending_approvals(&self) -> Result<Vec<PendingApproval>> {
         let connection = self.connection();
         let mut query = connection.prepare_cached(
-            "SELECT approvals.id, tool, input, runs.id, channel_id, chat_id
+            "SELECT approvals.id, tool, input, runs.id, channel_id, chat_id, agents.name
              FROM approvals JOIN runs ON runs.id = run_id
+                            LEFT JOIN agents ON agents.id = runs.agent_id
              WHERE approvals.state = 'pending' ORDER BY approvals.rowid",
         )?;
         let rows = query.query_map([], |row| {
@@ -62,6 +65,7 @@ impl Store {
                 run: row.get(3)?,
                 channel: ChannelId::new(row.get::<_, String>(4)?),
                 chat: ChatId::new(row.get::<_, String>(5)?),
+                agent: row.get(6)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

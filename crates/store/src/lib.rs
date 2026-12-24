@@ -2,6 +2,7 @@
 //!
 //! Everything here blocks, so async code must call it through `spawn_blocking`.
 
+mod agents;
 mod approvals;
 mod events;
 mod history;
@@ -20,6 +21,7 @@ use std::{
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+pub use agents::{AgentProfile, Choice, Removal, Saved};
 pub use approvals::PendingApproval;
 pub use events::{Queueing, StoredEvent};
 pub use history::{Cleaned, Retention};

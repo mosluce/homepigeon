@@ -1,0 +1,7 @@
+{% if f.o.agents.len() > 1 %}<form method="post" action="answer">
+<label>由哪一個 agent 回覆<select name="agent">{% for agent in f.o.agents %}
+<option value="{{ agent.id }}"{% if f.answers(agent) %} selected{% endif %}>{{ agent.name }}（{{ f.kind_name(agent) }}）</option>{% endfor %}
+</select></label>
+<p class="muted">更換後會開始新的對話，換回來也不會接續先前的對話。不需要重新配對。</p>
+<button>更換 agent</button></form>
+{% else if let Some(agent) = f.o.agent.as_ref() %}<p>由「{{ agent.name }}」回覆。</p>{% endif %}

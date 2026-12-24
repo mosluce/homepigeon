@@ -351,6 +351,7 @@ fn retire_owner(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
     }
     transaction.execute("DELETE FROM outbox WHERE state <> 'delivered'", [])?;
     transaction.execute("DELETE FROM sessions", [])?;
+    transaction.execute("UPDATE channel_agents SET stopped_runs = NULL", [])?;
     Ok(())
 }
 
