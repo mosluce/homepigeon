@@ -5,6 +5,7 @@
 
 mod approval;
 mod delivery;
+mod grants;
 mod text;
 
 use std::{
@@ -30,12 +31,13 @@ use homepigeon_store::{
 use tokio::sync::{Mutex, Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::delivery::Ticket;
 pub use crate::{
     approval::{show_input, summary, visible},
     delivery::Push,
+    grants::Allowed,
     text::agent_error,
 };
+use crate::{delivery::Ticket, grants::Grants};
 
 const RETRY: Duration = Duration::from_secs(1);
 
@@ -50,6 +52,8 @@ pub struct Limits {
     pub reply: Duration,
     /// How long the owner has to answer a permission request.
     pub approval: Duration,
+    /// What "for an hour" means.
+    pub grant: Duration,
 }
 
 impl Default for Limits {
@@ -60,6 +64,7 @@ impl Default for Limits {
             waiting: Duration::from_secs(10 * 60),
             reply: Duration::from_secs(50),
             approval: Duration::from_secs(10 * 60),
+            grant: Duration::from_secs(60 * 60),
         }
     }
 }
@@ -79,6 +84,7 @@ pub struct Broker {
     outbox: Arc<Notify>,
     /// Changes whenever a permission request was decided.
     decided: watch::Sender<()>,
+    grants: Arc<Grants>,
 }
 
 struct Current {
@@ -106,6 +112,11 @@ impl Broker {
         limits: Limits,
     ) -> Self {
         Self {
+            grants: Arc::new(Grants::new(
+                limits.grant,
+                channel.id().clone(),
+                gatekeeper.owner(),
+            )),
             store,
             gatekeeper,
             platforms,
@@ -176,6 +187,7 @@ impl Broker {
         let Some(current) = current.as_ref().filter(|current| current.id == run) else {
             return Ok(false);
         };
+        self.grants.revoke().await;
         // From here on nothing can be approved.
         self.in_channel(Store::void_approvals).await?;
         current.stop.cancel();
@@ -191,6 +203,9 @@ impl Broker {
         let choice = self
             .in_channel(move |store, channel| store.choose_agent(channel, agent, consent))
             .await?;
+        if matches!(choice, Choice::Changed(_)) {
+            self.grants.forget(None).await;
+        }
         if let (Choice::Changed(_), Some(run)) = (choice, &*current) {
             let id = run.id;
             // If that is not known, stopping it is the safe side.
@@ -200,6 +215,33 @@ impl Broker {
             self.decided.send_replace(());
         }
         Ok(choice)
+    }
+
+    /// What the agent may do without asking.
+    pub async fn allowed(&self) -> Result<Allowed, StoreError> {
+        self.grants.allowed(&self.store).await
+    }
+
+    /// Allows everything until it is turned off, or no longer does.
+    pub async fn set_yolo(&self, on: bool) -> Result<(), StoreError> {
+        self.grants.set_yolo(&self.store, on).await?;
+        self.decided.send_replace(());
+        Ok(())
+    }
+
+    /// Ends what was allowed in the channel, and the yolo mode, but not the
+    /// run. Returns `false` if there was nothing to end.
+    pub async fn ask_again(&self) -> Result<bool, StoreError> {
+        let yolo = self.allowed().await?.yolo;
+        if yolo {
+            self.set_yolo(false).await?;
+        }
+        Ok(self.grants.revoke().await || yolo)
+    }
+
+    /// Call after an agent was changed, for example to another directory.
+    pub async fn agent_changed(&self, agent: i64) {
+        self.grants.forget(Some(agent)).await;
     }
 
     async fn db<T: Send + 'static>(
@@ -259,6 +301,7 @@ impl Broker {
         let answer = match event.body {
             InboundBody::Text(text) => match text.expose().trim() {
                 "/stop" => {
+                    let revoked = self.grants.revoke().await;
                     let current = self.current.lock().await;
                     match &*current {
                         // The run itself reports that it was stopped.
@@ -268,6 +311,9 @@ impl Broker {
                                 self.decided.send_replace(());
                             }
                             return Ok(());
+                        }
+                        None if revoked && !self.in_channel(Store::yolo).await? => {
+                            text::ASKING_AGAIN.into()
                         }
                         None => text::NOTHING_TO_STOP.into(),
                     }
@@ -280,12 +326,13 @@ impl Broker {
                         })
                         .await?;
                     let agent = agent.as_ref().map(|agent| agent.name.as_str());
-                    text::status(since.map(|since| since.elapsed()), work, agent)
+                    let allowed = self.allowed().await?;
+                    text::status(since.map(|since| since.elapsed()), work, agent, allowed)
                 }
                 // Only a button says which request is meant. The request is
                 // shown again, and the agent does not get to see this.
-                text::ALLOW | text::DENY
-                    if self.in_channel(Store::workload).await?.approvals > 0 =>
+                word if text::DECISIONS.contains(&word)
+                    && self.in_channel(Store::workload).await?.approvals > 0 =>
                 {
                     return self.db(move |store| store.finish_event(id)).await.map(drop);
                 }
@@ -306,11 +353,14 @@ impl Broker {
                 }
             },
             InboundBody::Action(action) => {
-                if let Some((request, decision)) = approval::parse_tap(action.expose()) {
-                    self.db(move |store| {
+                if let Some((request, decision, grant)) = approval::parse_tap(action.expose()) {
+                    let tap = self.db(move |store| {
                         store.tap_approval(id, &request, decision, text::REQUEST_GONE)
-                    })
-                    .await?;
+                    });
+                    match grant {
+                        Some(grant) => self.grants.grant_if(&self.store, grant, tap).await?,
+                        None => tap.await?,
+                    };
                     self.decided.send_replace(());
                     return Ok(());
                 }
@@ -341,8 +391,10 @@ impl Broker {
                         since: Instant::now(),
                         stop: stop.clone(),
                     });
-                    drop(current);
+                    // Before the agent can be changed again.
                     let id = run.id;
+                    self.grants.run_started(id, run.agent.as_ref()).await;
+                    drop(current);
                     tracing::info!(run = id, "run started");
                     let took_over = run
                         .agent
@@ -353,6 +405,7 @@ impl Broker {
                     if let Some(note) = took_over.filter(|_| end != RunEnd::Interrupted) {
                         message = format!("{note}\n\n{message}");
                     }
+                    message = self.with_grants(id, end, message).await;
                     self.finish(id, end, message, shutdown).await;
                 }
                 Ok(None) => {
@@ -368,6 +421,28 @@ impl Broker {
                     pause(shutdown).await;
                 }
             }
+        }
+    }
+
+    /// Tells the owner what was not asked, and what will not be.
+    async fn with_grants(&self, run: i64, end: RunEnd, message: String) -> String {
+        let granted = self.db(move |store| store.granted_in(run)).await;
+        let granted = granted.unwrap_or_else(|error| {
+            tracing::error!(%error, run, "the allowed requests could not be counted");
+            0
+        });
+        let hour = match end {
+            // They end with this process.
+            RunEnd::Interrupted => None,
+            // There would be no point in ending the hour.
+            _ => match self.allowed().await {
+                Ok(allowed) if !allowed.yolo => allowed.hour,
+                _ => None,
+            },
+        };
+        match text::granted(granted, hour) {
+            note if note.is_empty() => message,
+            note => format!("{message}\n\n{note}"),
         }
     }
 
@@ -394,6 +469,7 @@ impl Broker {
             }
             break;
         }
+        self.grants.run_ended().await;
         *self.current.lock().await = None;
         self.outbox.notify_one();
     }
@@ -445,6 +521,7 @@ impl Broker {
             limit: self.limits.approval,
             outbox: self.outbox.clone(),
             decided: self.decided.subscribe(),
+            grants: self.grants.clone(),
             unanswered: AtomicUsize::new(0),
             stop: stop.clone(),
             cancel: cancel.clone(),
@@ -535,6 +612,7 @@ struct Host {
     limit: Duration,
     outbox: Arc<Notify>,
     decided: watch::Receiver<()>,
+    grants: Arc<Grants>,
     unanswered: AtomicUsize,
     /// The owner wants the run to end.
     stop: CancellationToken,
@@ -558,20 +636,25 @@ impl RunHost for Host {
     }
 
     async fn decide(&self, request: ApprovalRequest) -> Decision {
-        let decision = approval::ask(
-            self.store.clone(),
-            &self.channel,
-            self.run,
-            request,
-            self.limit,
-            &self.outbox,
-            self.decided.clone(),
-        )
-        .await
-        .unwrap_or_else(|error| {
-            tracing::error!(%error, run = self.run, "the owner could not be asked");
-            Decision::Deny
-        });
+        // An agent that is being stopped gets nothing more.
+        let stopping = self.stop.is_cancelled() || self.cancel.is_cancelled();
+        self.ask(request, (!stopping).then_some(&*self.grants))
+            .await
+    }
+
+    async fn consult(&self, request: ApprovalRequest) -> Decision {
+        self.ask(request, None).await
+    }
+}
+
+impl Host {
+    async fn ask(&self, request: ApprovalRequest, grants: Option<&Grants>) -> Decision {
+        let decision = approval::ask(self, request, grants)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, run = self.run, "the owner could not be asked");
+                Decision::Deny
+            });
         if decision == Decision::TimedOut {
             self.unanswered.fetch_add(1, Ordering::Relaxed);
         }

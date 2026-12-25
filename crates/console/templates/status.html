@@ -26,6 +26,16 @@
 </section>
 {% endfor %}
 </div>
+<div id="allowed-live" data-live>
+{% for account in accounts %}{% if account.yolo || !account.allowed.is_empty() %}
+<section class="card">
+<h2>{% if accounts.len() > 1 %}「{{ account.name }}」{% endif %}{% if account.yolo %}yolo 模式開啟中{% else %}自動允許中{% endif %}</h2>
+{% if account.yolo %}<p>Agent 執行<strong>任何操作</strong>前都不會詢問，直到你關閉。每個操作都列在工作的紀錄裡。</p>
+{% else %}<p>你已從 LINE 允許<strong>{{ account.allowed }}</strong>，agent 執行前不會再詢問。每個操作都列在工作的紀錄裡。</p>{% endif %}
+<form method="post" action="ask-again"><input type="hidden" name="account" value="{{ account.id }}"><button class="danger">恢復詢問</button></form>
+</section>
+{% endif %}{% endfor %}
+</div>
 {# What waits for the owner comes before the ways of several accounts. #}
 <div id="ways-live" data-live>
 {% if routes.len() > 1 %}{% for way in routes %}

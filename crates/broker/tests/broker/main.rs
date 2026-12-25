@@ -85,6 +85,28 @@ impl Agent for ScriptedAgent {
                 };
                 host.decide(request).await;
             }
+            // Asks for one thing after the other until it is stopped.
+            "busy" => {
+                for n in 0.. {
+                    let request = ApprovalRequest {
+                        id: ApprovalId::new(format!("{number}-{n}")),
+                        tool: "Bash".into(),
+                        input: Sensitive::new("{}".into()),
+                    };
+                    tokio::select! {
+                        _ = host.decide(request) => {}
+                        () = cancel.cancelled() => return Err(AgentError::Cancelled),
+                    }
+                }
+            }
+            _ if prompt.starts_with("question ") => {
+                let request = ApprovalRequest {
+                    id: ApprovalId::new(format!("{number}-question")),
+                    tool: "Question".into(),
+                    input: Sensitive::new("{}".into()),
+                };
+                host.consult(request).await;
+            }
             // Asks for as many things at once as there are words after it.
             _ if prompt.starts_with("ask ") => {
                 let ask = |what: &str| {
@@ -612,7 +634,7 @@ async fn coming_back_to_an_agent_starts_a_new_conversation() {
     f.expect(&["（現在由「乙」回覆"]).await;
     f.say("/status").await;
     let status = f.expect(&["目前沒有執行中"]).await;
-    assert!(status[0].ends_with("Agent：乙"));
+    assert!(status[0].contains("\nAgent：乙\n"));
     // The one that answers now goes on.
     assert_eq!(f.choose(next).await, Choice::Same);
     f.shut_down().await;

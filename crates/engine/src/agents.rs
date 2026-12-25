@@ -84,6 +84,11 @@ impl Engine {
             Saved::NameTaken => return Err(name_taken()),
             Saved::Gone => return Err(gone()),
         }
+        if let Which::Existing(id) = which {
+            for broker in self.brokers() {
+                broker.agent_changed(id).await;
+            }
+        }
         // Nothing may be known yet about a program that is new here.
         if let Which::New(kind) = which {
             self.check_soon(kind);

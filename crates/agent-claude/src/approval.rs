@@ -34,6 +34,8 @@ pub const APPROVAL_COMMAND: &str = "mcp-approval";
 
 const SERVER: &str = "homepigeon_approval";
 const TOOL: &str = "approve";
+/// Asks the user something. Allowing it gives no answer.
+const QUESTION_TOOL: &str = "AskUserQuestion";
 const ADDRESS: &str = "HOMEPIGEON_APPROVAL_ADDRESS";
 const TOKEN: &str = "HOMEPIGEON_APPROVAL_TOKEN";
 const MAX_QUESTION: u64 = 16 * 1024 * 1024;
@@ -132,13 +134,16 @@ async fn answer(mut stream: tokio::net::TcpStream, token: Arc<str>, host: Arc<dy
         tracing::warn!("a permission request with a wrong token was ignored");
         return;
     }
-    let decision = host
-        .decide(ApprovalRequest {
-            id: ApprovalId::new(uuid::Uuid::new_v4().to_string()),
-            tool: question.tool,
-            input: Sensitive::new(question.input.to_string()),
-        })
-        .await;
+    let request = ApprovalRequest {
+        id: ApprovalId::new(uuid::Uuid::new_v4().to_string()),
+        tool: question.tool,
+        input: Sensitive::new(question.input.to_string()),
+    };
+    let decision = if request.tool == QUESTION_TOOL {
+        host.consult(request).await
+    } else {
+        host.decide(request).await
+    };
     let answer = match decision {
         Decision::Allow => Answer::Allowed,
         Decision::Deny => Answer::Denied,

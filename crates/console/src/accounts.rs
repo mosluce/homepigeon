@@ -483,3 +483,51 @@ pub async fn push(
     let result = result.map(|()| "已儲存通知設定。");
     finish_account(&shared, &session, "push", result, &id).await
 }
+
+#[derive(Deserialize)]
+pub struct YoloForm {
+    #[serde(default)]
+    account: String,
+    /// A box that is not checked is not sent.
+    #[serde(default)]
+    yolo: Option<String>,
+}
+
+pub async fn yolo(
+    State(shared): Console,
+    Extension(session): Session,
+    Form(form): Form<YoloForm>,
+) -> Response {
+    let id = ChannelId::new(form.account);
+    let on = form.yolo.is_some();
+    let result = shared.engine.set_yolo(&id, on).await.map(|()| {
+        if on {
+            "已開啟 yolo 模式，agent 執行操作前不會再詢問。"
+        } else {
+            "已關閉 yolo 模式，之後的操作會先問你。"
+        }
+    });
+    finish_account(&shared, &session, "yolo", result, &id).await
+}
+
+#[derive(Deserialize)]
+pub struct AskAgainForm {
+    #[serde(default)]
+    account: String,
+}
+
+pub async fn ask_again(
+    State(shared): Console,
+    Extension(session): Session,
+    Form(form): Form<AskAgainForm>,
+) -> Response {
+    let id = ChannelId::new(form.account);
+    let result = shared.engine.ask_again(&id).await.map(|ended| {
+        if ended {
+            "已恢復詢問。執行中的工作會繼續，下一個操作會先問你。"
+        } else {
+            "目前沒有自動允許的操作。"
+        }
+    });
+    finish(&shared, &session, "", result, Typed::default(), "status")
+}

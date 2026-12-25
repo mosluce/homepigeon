@@ -8,9 +8,28 @@ use homepigeon_core::{
     channel::{ChannelId, ChatId},
     sensitive::Sensitive,
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{Result, Store, events::mark_handled, runs::is_running, unix_millis};
+
+/// What the owner allowed beyond a single request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grant {
+    Run,
+    Hour,
+    /// Everything, until the owner turns it off in the console.
+    Yolo,
+}
+
+impl Grant {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Run => "run",
+            Self::Hour => "hour",
+            Self::Yolo => "yolo",
+        }
+    }
+}
 
 /// A request that waits for the owner.
 #[derive(Debug)]
@@ -26,6 +45,27 @@ pub struct PendingApproval {
 }
 
 impl Store {
+    /// Whether everything in the channel is allowed without asking.
+    pub fn yolo(&self, channel: &ChannelId) -> Result<bool> {
+        let on = self
+            .connection()
+            .query_row(
+                "SELECT yolo FROM line_accounts WHERE channel_id = ?1 AND removed_at IS NULL",
+                [channel.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(on.unwrap_or(false))
+    }
+
+    pub fn set_yolo(&self, channel: &ChannelId, on: bool) -> Result<()> {
+        self.connection().execute(
+            "UPDATE line_accounts SET yolo = ?2 WHERE channel_id = ?1 AND removed_at IS NULL",
+            params![channel.as_str(), on],
+        )?;
+        Ok(())
+    }
+
     /// Returns whether the owner can be asked. They cannot if the run ended.
     pub fn add_approval(&self, run: i64, request: &ApprovalRequest) -> Result<bool> {
         let mut connection = self.connection();
@@ -46,6 +86,46 @@ impl Store {
         )?;
         transaction.commit()?;
         Ok(true)
+    }
+
+    /// Adds a request that is allowed without asking. Returns `false` if the
+    /// run ended, and then it is not allowed.
+    pub fn add_granted(&self, run: i64, request: &ApprovalRequest, grant: Grant) -> Result<bool> {
+        // One statement, so that it never shows up as pending.
+        let added = self.connection().execute(
+            "INSERT INTO approvals (id, run_id, tool, input, state, granted, created_at, decided_at)
+             SELECT ?1, id, ?3, ?4, 'allowed', ?5, ?6, ?6
+             FROM runs WHERE id = ?2 AND state = 'running'",
+            params![
+                request.id.as_str(),
+                run,
+                request.tool,
+                request.input.expose(),
+                grant.as_str(),
+                unix_millis(SystemTime::now())
+            ],
+        )?;
+        Ok(added > 0)
+    }
+
+    /// Allows a request that waits. Returns `false` if it was already decided,
+    /// which then stands.
+    pub fn grant_pending(&self, id: &ApprovalId, grant: Grant) -> Result<bool> {
+        let granted = self.connection().execute(
+            "UPDATE approvals SET state = 'allowed', granted = ?2, decided_at = ?3
+             WHERE id = ?1 AND state = 'pending'",
+            params![id.as_str(), grant.as_str(), unix_millis(SystemTime::now())],
+        )?;
+        Ok(granted > 0)
+    }
+
+    /// How many requests of the run were allowed without asking.
+    pub fn granted_in(&self, run: i64) -> Result<u32> {
+        Ok(self.connection().query_row(
+            "SELECT count(*) FROM approvals WHERE run_id = ?1 AND granted IS NOT NULL",
+            [run],
+            |row| row.get(0),
+        )?)
     }
 
     /// Of one channel, the oldest first.
@@ -116,20 +196,21 @@ impl Store {
 
     /// Handles a tap on a request's button. Only requests from the chat that
     /// the tap came from count, and `gone` is answered if this one cannot be
-    /// decided any more.
+    /// decided any more. Returns whether this tap decided it.
     pub fn tap_approval(
         &self,
         event: i64,
         id: &ApprovalId,
         decision: Decision,
         gone: &str,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut connection = self.connection();
         let transaction = connection.transaction()?;
         if !mark_handled(&transaction, event)? {
-            return Ok(());
+            return Ok(false);
         }
-        if !decide(&transaction, id, decision, From::Tap(event))? {
+        let decided = decide(&transaction, id, decision, From::Tap(event))?;
+        if !decided {
             transaction.execute(
                 "INSERT INTO outbox (channel_id, chat_id, body, created_at)
                  SELECT channel_id, chat_id, ?2, ?3 FROM events WHERE id = ?1",
@@ -137,7 +218,7 @@ impl Store {
             )?;
         }
         transaction.commit()?;
-        Ok(())
+        Ok(decided)
     }
 
     /// Handles a request to stop: from here on nothing can be approved in its
