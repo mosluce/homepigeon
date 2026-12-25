@@ -18,7 +18,7 @@ use homepigeon_engine::{
     AgentKind, AgentState, AutostartState, ChannelId, DirReport, Download, Engine, Finding,
     Folders, Item, Overview, Platform, PublicKind, PublicState, Refused, Step, Which,
 };
-use homepigeon_store::{AgentProfile, ApprovalState, RunDetails, RunRecord, RunState};
+use homepigeon_store::{AgentProfile, ApprovalState, Grant, RunDetails, RunRecord, RunState};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 
@@ -386,6 +386,9 @@ impl ApprovalView {
             state: match state {
                 ApprovalState::Pending => "等待決定",
                 ApprovalState::Allowed => "已允許",
+                ApprovalState::Granted(Grant::Run) => "自動允許（這次工作都允許）",
+                ApprovalState::Granted(Grant::Hour) => "自動允許（1 小時內都允許）",
+                ApprovalState::Granted(Grant::Yolo) => "自動允許（yolo 模式）",
                 ApprovalState::Denied => "已拒絕",
                 ApprovalState::TimedOut => "逾時，沒有執行",
                 ApprovalState::Void => "已失效，沒有執行",

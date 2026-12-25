@@ -2,7 +2,10 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -24,6 +27,7 @@ const FAKE: &str = env!("CARGO_BIN_EXE_fake-claude");
 struct Host {
     started: Mutex<Vec<(SessionId, Vec<ToolServer>)>>,
     asked: Mutex<Vec<(String, String)>>,
+    consulted: AtomicUsize,
     /// `None` never answers.
     decision: Mutex<Option<Decision>>,
 }
@@ -43,6 +47,11 @@ impl RunHost for Host {
             Some(decision) => decision,
             None => std::future::pending().await,
         }
+    }
+
+    async fn consult(&self, request: ApprovalRequest) -> Decision {
+        self.consulted.fetch_add(1, Ordering::Relaxed);
+        self.decide(request).await
     }
 }
 
@@ -351,6 +360,17 @@ async fn questions_of_runs_at_the_same_time_are_kept_apart() {
     }
     assert!(second.dir.path().join("ran").exists());
     assert!(!first.dir.path().join("ran").exists());
+}
+
+#[tokio::test]
+async fn a_question_is_no_request_for_permission() {
+    for (mode, consulted) in [("ask", 0), ("question", 1)] {
+        let f = Fixture::new(mode);
+        *f.host.decision.lock().unwrap() = Some(Decision::Deny);
+        f.run("x", None).await.unwrap();
+        assert_eq!(f.host.asked.lock().unwrap().len(), 1);
+        assert_eq!(f.host.consulted.load(Ordering::Relaxed), consulted);
+    }
 }
 
 /// An agent can read everything its tool server was given.

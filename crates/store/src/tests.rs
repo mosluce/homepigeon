@@ -105,6 +105,19 @@ fn upgrading_keeps_the_data_and_leaves_a_usable_backup() {
 }
 
 #[test]
+fn the_first_format_is_upgraded_with_its_decisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = Store::open_with(dir.path(), &migrate::MIGRATIONS[..1]).unwrap();
+    add_run(&old, 1, "succeeded", 1, "text");
+    drop(old);
+    let store = Store::open(dir.path()).unwrap();
+    let approvals = store.run_details(1).unwrap().unwrap().approvals;
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0].1, ApprovalState::Allowed);
+    assert_eq!(store.granted_in(1).unwrap(), 0);
+}
+
+#[test]
 fn a_failed_upgrade_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     Store::open_with(dir.path(), V1)
@@ -240,7 +253,8 @@ fn add_run(store: &Store, n: i64, state: &str, at: i64, text: &str) {
              INSERT INTO runs (id, event_id, channel_id, chat_id, state, session_id, error,
                                created_at, started_at, finished_at) VALUES ({n}, {n}, 'line', 'u', '{state}', 's', NULL, {at}, {at}, {finished});
              INSERT INTO outbox VALUES ({n}, {n}, 'line', 'u', '{text}', 'delivered', 0, 0, {at}, {at});
-             INSERT INTO approvals VALUES ('a{n}', {n}, 'Bash', '{text}', 'allowed', {at}, {at});"
+             INSERT INTO approvals (id, run_id, tool, input, state, created_at, decided_at)
+                 VALUES ('a{n}', {n}, 'Bash', '{text}', 'allowed', {at}, {at});"
         ),
     );
 }
@@ -637,6 +651,68 @@ mod inbox {
     }
 
     #[test]
+    fn requests_are_granted_only_while_undecided_and_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        queue(&store, &["a"]);
+        let run = store.start_next_run(&line()).unwrap().unwrap().id;
+        let id = |id: &str| ApprovalId::new(id);
+        let (by_run, by_hour) = (Grant::Run, Grant::Hour);
+        assert!(store.add_granted(run, &request("1"), by_run).unwrap());
+        assert!(store.pending_approvals(&line()).unwrap().is_empty());
+        for name in ["2", "3", "4"] {
+            store.add_approval(run, &request(name)).unwrap();
+        }
+        assert!(store.grant_pending(&id("2"), by_hour).unwrap());
+        assert!(!store.grant_pending(&id("2"), by_run).unwrap());
+        store
+            .decide_approval(&line(), &id("3"), Decision::Deny)
+            .unwrap();
+        assert!(!store.grant_pending(&id("3"), by_run).unwrap());
+        assert_eq!(store.granted_in(run).unwrap(), 2);
+
+        store.finish_run(run, RunEnd::Succeeded, "").unwrap();
+        assert!(!store.grant_pending(&id("4"), by_run).unwrap());
+        assert!(!store.add_granted(run, &request("5"), by_run).unwrap());
+        let details = store.run_details(run).unwrap().unwrap();
+        let states: Vec<_> = details.approvals.iter().map(|a| a.1).collect();
+        assert_eq!(
+            states,
+            [
+                ApprovalState::Granted(by_run),
+                ApprovalState::Granted(by_hour),
+                ApprovalState::Denied,
+                ApprovalState::Void
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tap_counts_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        queue(&store, &["a"]);
+        let run = store.start_next_run(&line()).unwrap().unwrap().id;
+        store.add_approval(run, &request("1")).unwrap();
+        let tap = |name: &str| {
+            record(&store, vec![event(name, Duration::ZERO)]);
+            store.next_event(&line()).unwrap().unwrap().id
+        };
+        let id = ApprovalId::new("1");
+        let allow = |tap| {
+            store
+                .tap_approval(tap, &id, Decision::Allow, "gone")
+                .unwrap()
+        };
+        let first = tap("first");
+        assert!(allow(first));
+        // The same event again, and another one that is too late.
+        assert!(!allow(first));
+        assert!(!allow(tap("second")));
+        assert_eq!(count(&store, "outbox WHERE body = 'gone'"), 1);
+    }
+
+    #[test]
     fn a_tap_from_another_chat_decides_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -648,9 +724,11 @@ mod inbox {
         record(&store, vec![other]);
         let tap = store.next_event(&line()).unwrap().unwrap().id;
         let id = ApprovalId::new("1");
-        store
-            .tap_approval(tap, &id, Decision::Allow, "gone")
-            .unwrap();
+        assert!(
+            !store
+                .tap_approval(tap, &id, Decision::Allow, "gone")
+                .unwrap()
+        );
         assert_eq!(store.approval_decision(&id).unwrap(), None);
         assert_eq!(count(&store, "outbox WHERE body = 'gone'"), 1);
     }

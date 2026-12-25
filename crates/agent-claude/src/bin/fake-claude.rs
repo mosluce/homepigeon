@@ -103,8 +103,13 @@ fn main() {
             result(false, &prompt);
         }
         // Takes the prompt as a shell command that needs permission.
-        "ask" => {
-            let verdict = ask(&args, &prompt);
+        "ask" | "question" => {
+            let tool = if mode == "ask" {
+                "Bash"
+            } else {
+                "AskUserQuestion"
+            };
+            let verdict = ask(&args, tool, &prompt);
             if verdict["behavior"] == "allow" {
                 fs::write("ran", verdict["updatedInput"]["command"].as_str().unwrap()).unwrap();
             }
@@ -141,7 +146,7 @@ fn main() {
 }
 
 /// Uses the tool server the way the real CLI does.
-fn ask(args: &[String], command: &str) -> Value {
+fn ask(args: &[String], asks_for: &str, command: &str) -> Value {
     let value = |name: &str| {
         let at = args.iter().position(|a| a == name).unwrap();
         args[at + 1].clone()
@@ -186,7 +191,7 @@ fn ask(args: &[String], command: &str) -> Value {
     let tools = call("tools/list", json!({}));
     assert_eq!(tools["tools"][0]["name"], tool);
     let arguments = json!({
-        "tool_name": "Bash", "input": { "command": command }, "tool_use_id": "t",
+        "tool_name": asks_for, "input": { "command": command }, "tool_use_id": "t",
     });
     let answer = call(
         "tools/call",

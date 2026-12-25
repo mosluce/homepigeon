@@ -1,20 +1,21 @@
 //! Asking the owner for permission.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use homepigeon_core::{
     agent::{ApprovalId, ApprovalRequest, Decision},
-    channel::{Button, ChannelId, Outbound},
+    channel::{Button, Outbound},
     sensitive::Sensitive,
 };
-use homepigeon_store::{Store, StoreError};
+use homepigeon_store::{Grant, Store, StoreError};
 use serde_json::Value;
-use tokio::{
-    sync::{Notify, watch},
-    time::{Instant, timeout_at},
-};
+use tokio::time::{Instant, timeout_at};
 
-use crate::text;
+use crate::{
+    Host,
+    grants::{Added, Grants},
+    text,
+};
 
 /// Characters of a request that are shown, so that it fits one message with
 /// its buttons on every channel.
@@ -22,38 +23,47 @@ const MAX_SHOWN: usize = 2000;
 const MAX_TOOL: usize = 100;
 const MAX_TARGET: usize = 100;
 const ALLOW: &str = "allow:";
+const ALLOW_RUN: &str = "allow-run:";
+const ALLOW_HOUR: &str = "allow-hour:";
 const DENY: &str = "deny:";
 
-/// Adds a request and waits for the decision.
+/// Adds a request and waits for the decision, unless one of `grants` covers it.
 pub async fn ask(
-    store: Arc<Store>,
-    channel: &ChannelId,
-    run: i64,
+    host: &Host,
     request: ApprovalRequest,
-    limit: Duration,
-    outbox: &Notify,
-    mut decided: watch::Receiver<()>,
+    grants: Option<&Grants>,
 ) -> Result<Decision, StoreError> {
-    let deadline = Instant::now() + limit;
+    let (store, run) = (&host.store, host.run);
+    let mut decided = host.decided.clone();
+    let deadline = Instant::now() + host.limit;
     let id = request.id.clone();
-    if !blocking(&store, move |store| store.add_approval(run, &request)).await? {
-        return Ok(Decision::Deny);
+    let added = match grants {
+        Some(grants) => grants.add(store, run, &request).await?,
+        None if blocking(store, move |store| store.add_approval(run, &request)).await? => {
+            Added::Waiting
+        }
+        None => Added::Refused,
+    };
+    match added {
+        Added::Allowed => return Ok(Decision::Allow),
+        Added::Refused => return Ok(Decision::Deny),
+        Added::Waiting => {}
     }
     tracing::info!(run, "the agent asks for permission");
-    outbox.notify_one();
+    host.outbox.notify_one();
     loop {
         decided.mark_unchanged();
         let asked = id.clone();
         if let Some(decision) =
-            blocking(&store, move |store| store.approval_decision(&asked)).await?
+            blocking(store, move |store| store.approval_decision(&asked)).await?
         {
             tracing::info!(run, ?decision, "the request was decided");
             return Ok(decision);
         }
         if !matches!(timeout_at(deadline, decided.changed()).await, Ok(Ok(()))) {
             // A decision that came just before this stands, so look again.
-            let (channel, late) = (channel.clone(), id.clone());
-            blocking(&store, move |store| {
+            let (channel, late) = (host.channel.clone(), id.clone());
+            blocking(store, move |store| {
                 store.decide_approval(&channel, &late, Decision::TimedOut)
             })
             .await?;
@@ -61,7 +71,7 @@ pub async fn ask(
     }
 }
 
-async fn blocking<T: Send + 'static>(
+pub async fn blocking<T: Send + 'static>(
     store: &Arc<Store>,
     work: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
 ) -> Result<T, StoreError> {
@@ -71,15 +81,18 @@ async fn blocking<T: Send + 'static>(
         .expect("the store does not panic")
 }
 
-/// The request and the decision that a button stands for, if it is one of
-/// ours.
-pub fn parse_tap(action: &str) -> Option<(ApprovalId, Decision)> {
-    let (id, decision) = if let Some(id) = action.strip_prefix(ALLOW) {
-        (id, Decision::Allow)
-    } else {
-        (action.strip_prefix(DENY)?, Decision::Deny)
-    };
-    Some((ApprovalId::new(id), decision))
+/// The request, the decision and what else to allow, if this is one of our
+/// buttons.
+pub fn parse_tap(action: &str) -> Option<(ApprovalId, Decision, Option<Grant>)> {
+    let (prefix, decision, grant) = [
+        (ALLOW, Decision::Allow, None),
+        (ALLOW_RUN, Decision::Allow, Some(Grant::Run)),
+        (ALLOW_HOUR, Decision::Allow, Some(Grant::Hour)),
+        (DENY, Decision::Deny, None),
+    ]
+    .into_iter()
+    .find(|(prefix, ..)| action.starts_with(prefix))?;
+    Some((ApprovalId::new(&action[prefix.len()..]), decision, grant))
 }
 
 /// What a well-known tool is about to do and to what, for the first line. Only
@@ -125,7 +138,13 @@ pub fn message(request: &ApprovalRequest, number: u32, agent: Option<&str>) -> O
             }
             None => format!("{}{tool}\n\n{input}", text::asks(agent, number, "執行")),
         }),
-        buttons: vec![button(text::ALLOW, ALLOW), button(text::DENY, DENY)],
+        // As many as LINE can show.
+        buttons: vec![
+            button(text::ALLOW_ONCE, ALLOW),
+            button(text::ALLOW_RUN, ALLOW_RUN),
+            button(text::ALLOW_HOUR, ALLOW_HOUR),
+            button(text::DENY, DENY),
+        ],
     }
 }
 
@@ -206,9 +225,20 @@ mod tests {
         assert!(message.text.expose().starts_with("「程式」需要你的同意"));
         assert_eq!(message.note, None);
         let actions: Vec<_> = message.buttons.iter().map(|b| b.action.expose()).collect();
-        assert_eq!(actions, ["allow:id", "deny:id"]);
+        assert_eq!(
+            actions,
+            ["allow:id", "allow-run:id", "allow-hour:id", "deny:id"]
+        );
         // Even if it is not what tools usually get.
         assert!(shown("X", "[1]").text.expose().ends_with("[1]"));
+    }
+
+    /// The limits of LINE, see `homepigeon-channel-line`.
+    #[test]
+    fn the_buttons_fit_every_channel() {
+        let buttons = shown("Bash", "{}").buttons;
+        assert!(buttons.len() <= 4);
+        assert!(buttons.iter().all(|b| b.label.chars().count() <= 20));
     }
 
     #[test]
@@ -278,10 +308,13 @@ mod tests {
 
     #[test]
     fn only_our_buttons_decide() {
-        let tap = |action| parse_tap(action).map(|(id, d)| (id.as_str().to_string(), d));
-        assert_eq!(tap("allow:x"), Some(("x".into(), Decision::Allow)));
-        assert_eq!(tap("deny:x"), Some(("x".into(), Decision::Deny)));
-        for other in ["", "show:1", "allow", "ALLOW:x", "允許"] {
+        let tap = |action| parse_tap(action).map(|(id, d, g)| (id.as_str().to_string(), d, g));
+        let allow = |grant| Some(("x".into(), Decision::Allow, grant));
+        assert_eq!(tap("allow:x"), allow(None));
+        assert_eq!(tap("allow-run:x"), allow(Some(Grant::Run)));
+        assert_eq!(tap("allow-hour:x"), allow(Some(Grant::Hour)));
+        assert_eq!(tap("deny:x"), Some(("x".into(), Decision::Deny, None)));
+        for other in ["", "show:1", "allow", "ALLOW:x", "allow-all:x", "允許"] {
             assert_eq!(tap(other), None);
         }
     }

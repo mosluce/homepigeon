@@ -20,6 +20,7 @@ use std::{
 
 use homepigeon_autostart::Autostart;
 pub use homepigeon_autostart::State as AutostartState;
+pub use homepigeon_broker::Allowed;
 use homepigeon_channel_line::{
     Webhooks,
     client::{ApiError, Client},
