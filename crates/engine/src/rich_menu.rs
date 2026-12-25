@@ -7,41 +7,54 @@ use homepigeon_channel_line::{
     client::ApiError,
     rich_menu::{MenuError, MenuState, RichMenu},
 };
+use homepigeon_core::channel::ChannelId;
 use homepigeon_store::secrets::SecretName;
 
-use crate::{Engine, LINE_ACCOUNT, LineAccount, Refused};
+use crate::{Engine, Refused};
 
 impl Engine {
-    pub async fn rich_menu(&self) -> Result<MenuState, Refused> {
-        self.open_rich_menu().await?.state().await.map_err(refused)
+    pub async fn rich_menu(&self, id: &ChannelId) -> Result<MenuState, Refused> {
+        self.open_rich_menu(id)
+            .await?
+            .state()
+            .await
+            .map_err(refused)
     }
 
     /// `replace` is the menu of someone else that the owner agreed to replace.
-    pub async fn install_rich_menu(&self, replace: Option<&str>) -> Result<(), Refused> {
+    pub async fn install_rich_menu(
+        &self,
+        id: &ChannelId,
+        replace: Option<&str>,
+    ) -> Result<(), Refused> {
         // A second click must not create a second menu.
-        let _one_at_a_time = self.rich_menu.lock().await;
-        let menu = self.open_rich_menu().await?;
+        let account = self.account(id)?;
+        let _one_at_a_time = account.rich_menu.lock().await;
+        let menu = self.open_rich_menu(id).await?;
         menu.install(replace).await.map_err(refused)
     }
 
-    pub async fn remove_rich_menu(&self) -> Result<(), Refused> {
-        let _one_at_a_time = self.rich_menu.lock().await;
-        self.open_rich_menu().await?.remove().await.map_err(refused)
+    pub async fn remove_rich_menu(&self, id: &ChannelId) -> Result<(), Refused> {
+        let account = self.account(id)?;
+        let _one_at_a_time = account.rich_menu.lock().await;
+        self.open_rich_menu(id)
+            .await?
+            .remove()
+            .await
+            .map_err(refused)
     }
 
-    async fn open_rich_menu(&self) -> Result<RichMenu, Refused> {
-        let account = self.db(|store| store.setting(LINE_ACCOUNT)).await?;
-        if account.as_deref().and_then(LineAccount::parse).is_none() {
-            return Err(Refused::invalid("請先連結 LINE 官方帳號。"));
-        }
+    async fn open_rich_menu(&self, id: &ChannelId) -> Result<RichMenu, Refused> {
+        self.account(id)?;
+        let name = SecretName::LineAccessToken(id.clone());
         let token = self
-            .with_secrets(|secrets| secrets.get(SecretName::LineAccessToken))
+            .with_secrets(move |secrets| secrets.get(&name))
             .await?
             .ok_or_else(|| Refused::invalid("找不到 LINE 憑證，請重新設定。"))?;
         let client = self
             .line_client(token)
             .map_err(|error| refused(error.into()))?;
-        Ok(RichMenu::new(client, self.store.clone()).await?)
+        Ok(RichMenu::new(client, self.store.clone(), id.clone()).await?)
     }
 }
 

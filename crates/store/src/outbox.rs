@@ -53,21 +53,22 @@ impl Store {
             &format!(
                 "channel_id = ?1 AND chat_id = ?2
                  AND (rejections < {PATIENCE}
-                      OR NOT EXISTS (SELECT 1 FROM runs WHERE finished_at IS NULL))
+                      OR NOT EXISTS (SELECT 1 FROM runs
+                                     WHERE finished_at IS NULL AND channel_id = ?1))
                  ORDER BY rejections >= {PATIENCE}, id LIMIT 1"
             ),
             [channel.as_str(), chat.as_str()],
         )
     }
 
-    /// Claims the oldest result with an id above `after` that the owner has
-    /// seen nothing of.
-    pub fn claim_result(&self, after: i64) -> Result<Option<Claimed>> {
+    /// Claims the oldest result of the channel with an id above `after` that
+    /// the owner has seen nothing of.
+    pub fn claim_result(&self, channel: &ChannelId, after: i64) -> Result<Option<Claimed>> {
         self.claim(
-            "id > ?1 AND next_page = 0
+            "id > ?1 AND channel_id = ?2 AND next_page = 0
              AND run_id IN (SELECT id FROM runs WHERE finished_at IS NOT NULL)
              ORDER BY id LIMIT 1",
-            [after],
+            params![after, channel.as_str()],
         )
     }
 
@@ -136,10 +137,10 @@ impl Store {
     }
 
     /// Call once at startup: nobody is sending what a crash left claimed.
-    pub fn release_claims(&self) -> Result<usize> {
+    pub fn release_claims(&self, channel: &ChannelId) -> Result<usize> {
         Ok(self.connection().execute(
-            "UPDATE outbox SET state = 'uncertain' WHERE state = 'sending'",
-            [],
+            "UPDATE outbox SET state = 'uncertain' WHERE state = 'sending' AND channel_id = ?1",
+            [channel.as_str()],
         )?)
     }
 

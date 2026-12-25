@@ -2,15 +2,15 @@
 
 mod fake_menus;
 
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use fake_menus::FakeMenus;
 use homepigeon_channel_line::{
     client::{ApiError, Client},
     rich_menu::{MenuError, RichMenu, Shown},
 };
-use homepigeon_core::sensitive::Sensitive;
-use homepigeon_store::Store;
+use homepigeon_core::{channel::ChannelId, sensitive::Sensitive};
+use homepigeon_store::{LineAccount, Saved, Store};
 use serde_json::json;
 use tokio::net::TcpListener;
 
@@ -54,11 +54,28 @@ impl Fixture {
     }
 }
 
+/// Adds an official account with the given id.
+fn link(store: &Store, id: &ChannelId) {
+    let Saved::Done(agent) = store
+        .add_agent(id.as_str(), "claude", Path::new("/work"))
+        .unwrap()
+    else {
+        return;
+    };
+    let account = LineAccount {
+        channel: id.clone(),
+        ..LineAccount::new(id.as_str().into(), String::new(), String::new())
+    };
+    store.add_line_account(&account, agent).unwrap();
+}
+
 /// With its own data directory.
 async fn installation(url: &str) -> (RichMenu, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(dir.path()).unwrap());
-    (RichMenu::new(client(url), store).await.unwrap(), dir)
+    let id = ChannelId::new("line");
+    link(&store, &id);
+    (RichMenu::new(client(url), store, id).await.unwrap(), dir)
 }
 
 const CURRENT: Shown = Shown::Ours { outdated: false };

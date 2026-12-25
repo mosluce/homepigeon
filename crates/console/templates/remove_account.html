@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% import "macros.html" as macros %}
+{% block title %}移除官方帳號{% endblock %}
+{% block nav %}{% call macros::nav("") %}{% endcall %}{% endblock %}
+{% block content %}
+<h1>移除「{{ name }}」？</h1>
+<div class="warning">
+{% if runs > 0 %}<p><strong>還有 {{ runs }} 個工作沒有完成，移除後會全部停止。</strong>執行中的工作可能留下只改到一半的檔案。</p>{% endif %}
+<ul>
+<li>刪除這台電腦上的憑證、配對、對話，以及還沒查看的結果。要再使用時需要重新設定。</li>
+<li>過去的紀錄、agent 與工作目錄中的檔案都會保留。</li>
+</ul></div>
+<p><strong>homepigeon 不會變更 LINE 上的設定</strong>，請自行處理：</p>
+<ul>
+<li>圖文選單：如果啟用過，請先<a href="rich-menu?id={{ account|urlencode }}">在這裡關閉</a>，移除帳號後就無法再從 homepigeon 關閉。</li>
+<li>Webhook：LINE 仍會把訊息送到這個網址，但會被拒絕。請到 LINE Developers 的 Messaging API 分頁關閉「Use webhook」或改用其他網址。</li>
+<li>Channel access token 仍然有效。不再使用時，請到 LINE Developers 重新發行或撤銷。</li>
+</ul>
+<form method="post" action="remove-account"><input type="hidden" name="account" value="{{ account }}"><input type="hidden" name="confirmed" value="yes">
+<div class="row"><button class="danger">{% if runs > 0 %}停止並移除{% else %}移除{% endif %}</button> <a href="account?id={{ account|urlencode }}">取消</a></div></form>
+{% endblock %}

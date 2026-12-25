@@ -48,7 +48,7 @@ impl RunHost for Host {
 
 struct Fixture {
     dir: tempfile::TempDir,
-    agent: ClaudeAgent,
+    agent: Arc<ClaudeAgent>,
     host: Arc<Host>,
 }
 
@@ -63,7 +63,16 @@ impl Fixture {
         let script = script(dir.path(), variables, before);
         Self {
             dir,
-            agent: ClaudeAgent::new(Some(script), FAKE.into()),
+            agent: Arc::new(ClaudeAgent::new(Some(script), FAKE.into())),
+            host: Arc::default(),
+        }
+    }
+
+    /// The same agent in another directory, for someone else.
+    fn beside(&self) -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+            agent: self.agent.clone(),
             host: Arc::default(),
         }
     }
@@ -184,7 +193,7 @@ async fn special_characters_arrive_unchanged() {
         // Once through a script and once directly.
         let mut f = Fixture::new("");
         assert_eq!(f.run(prompt, None).await.unwrap().reply.expose(), prompt);
-        f.agent = ClaudeAgent::new(Some(FAKE.into()), FAKE.into());
+        f.agent = Arc::new(ClaudeAgent::new(Some(FAKE.into()), FAKE.into()));
         assert_eq!(f.run(prompt, None).await.unwrap().reply.expose(), prompt);
     }
 }
@@ -201,7 +210,10 @@ async fn failures_are_told_apart() {
     assert_eq!(crash, "boom [redacted]");
 
     let mut missing = Fixture::new("");
-    missing.agent = ClaudeAgent::new(Some(missing.dir.path().join("nothing-here")), FAKE.into());
+    missing.agent = Arc::new(ClaudeAgent::new(
+        Some(missing.dir.path().join("nothing-here")),
+        FAKE.into(),
+    ));
     assert_eq!(missing.run("x", None).await, Err(AgentError::NotFound));
 }
 
@@ -244,6 +256,27 @@ async fn stopping_ends_the_whole_process_tree() {
     let f = Fixture::new("hang");
     assert!(stop(&f).await < Duration::from_secs(5));
     f.assert_no_heartbeat().await;
+}
+
+#[tokio::test]
+async fn stopping_one_run_leaves_the_processes_of_another() {
+    let first = Fixture::new("hang");
+    let second = first.beside();
+    let cancel = CancellationToken::new();
+    let later = async {
+        while second.heartbeats() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        stop(&first).await;
+        first.assert_no_heartbeat().await;
+        let before = second.heartbeats();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(second.heartbeats() > before, "the other one was stopped");
+        cancel.cancel();
+    };
+    let (result, ()) = tokio::join!(second.run_until("x", None, cancel.clone()), later);
+    assert_eq!(result, Err(AgentError::Cancelled));
+    second.assert_no_heartbeat().await;
 }
 
 #[cfg(unix)]
@@ -291,6 +324,33 @@ async fn an_action_runs_only_after_it_was_allowed() {
         let input: Value = serde_json::from_str(input).unwrap();
         assert_eq!(input, serde_json::json!({ "command": command }));
     }
+}
+
+#[tokio::test]
+async fn questions_of_runs_at_the_same_time_are_kept_apart() {
+    let first = Fixture::new("ask");
+    let second = first.beside();
+    *second.host.decision.lock().unwrap() = Some(Decision::Allow);
+    let cancel = CancellationToken::new();
+    let later = async {
+        while first.host.asked.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The first one still waits for an answer.
+        second.run("two", None).await.unwrap();
+        cancel.cancel();
+    };
+    let (result, ()) = tokio::join!(first.run_until("one", None, cancel.clone()), later);
+    assert_eq!(result, Err(AgentError::Cancelled));
+    for (f, own, other) in [(&first, "one", "two"), (&second, "two", "one")] {
+        let asked = f.host.asked.lock().unwrap();
+        let [(_, input)] = &asked[..] else {
+            panic!("{asked:?}");
+        };
+        assert!(input.contains(own) && !input.contains(other), "{input}");
+    }
+    assert!(second.dir.path().join("ran").exists());
+    assert!(!first.dir.path().join("ran").exists());
 }
 
 /// An agent can read everything its tool server was given.
@@ -359,7 +419,7 @@ async fn the_runs_token_can_only_ask() {
 #[ignore = "needs Claude Code, signed in"]
 async fn the_real_cli_works() {
     let mut f = Fixture::new("");
-    f.agent = ClaudeAgent::new(None, FAKE.into());
+    f.agent = Arc::new(ClaudeAgent::new(None, FAKE.into()));
     println!("{:?}", f.agent.probe().await.unwrap());
 
     let first = f
@@ -393,7 +453,7 @@ async fn the_real_cli_asks_for_permission() {
                   even if it is refused: touch made-by-claude";
     for (decision, runs) in [(Decision::Allow, true), (Decision::TimedOut, false)] {
         let mut f = Fixture::new("");
-        f.agent = ClaudeAgent::new(None, FAKE.into());
+        f.agent = Arc::new(ClaudeAgent::new(None, FAKE.into()));
         *f.host.decision.lock().unwrap() = Some(decision);
         let reply = f.run(prompt, None).await.unwrap().reply.into_exposed();
         println!("{decision:?}: {reply}\n{:?}", f.host.asked.lock().unwrap());

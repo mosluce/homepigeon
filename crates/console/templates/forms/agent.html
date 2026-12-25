@@ -1,4 +1,0 @@
-<div id="agent-live" data-live><ul class="parts"{% if f.is_checking() %} data-busy{% endif %}>{% for part in f.agent() %}{% call macros::part(part) %}{% endcall %}{% endfor %}</ul>
-{% include "forms/agent_help.html" %}</div>
-<form method="post" action="agent"><button class="plain">重新檢查</button></form>
-{% include "forms/program.html" %}

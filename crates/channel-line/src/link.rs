@@ -1,24 +1,16 @@
-//! Keeps LINE's webhook URL pointing at the tunnel.
+//! Keeps the webhook URL that LINE has for an account pointing at the tunnel.
 
 use std::{sync::Arc, time::Duration};
 
-use homepigeon_core::tunnel::TunnelStatus;
-use homepigeon_store::{Store, StoreError};
+use homepigeon_core::{channel::ChannelId, tunnel::TunnelStatus};
+use homepigeon_store::{Note, Store, StoreError};
 use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    WEBHOOK_PATH,
     client::{ApiError, Client},
+    webhook_path,
 };
-
-/// Settings. The last two URLs set by us, one per line: two, because a crash
-/// can come between writing this down and telling LINE.
-const OURS: &str = "line_webhook_ours";
-/// The URL of another service that the owner agreed to replace.
-const CONSENT: &str = "line_webhook_consent";
-/// The setting with the URL that was replaced, for the owner to look up.
-pub const REPLACED_WEBHOOK: &str = "line_webhook_replaced";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkState {
@@ -62,8 +54,9 @@ impl Default for Pace {
 }
 
 pub struct WebhookLink {
-    client: Arc<Client>,
+    client: Client,
     store: Arc<Store>,
+    account: ChannelId,
     pace: Pace,
     consent: Notify,
 }
@@ -77,10 +70,11 @@ enum LinkError {
 }
 
 impl WebhookLink {
-    pub fn new(client: Arc<Client>, store: Arc<Store>, pace: Pace) -> Self {
+    pub fn new(client: Client, store: Arc<Store>, account: ChannelId, pace: Pace) -> Self {
         Self {
             client,
             store,
+            account,
             pace,
             consent: Notify::new(),
         }
@@ -88,7 +82,7 @@ impl WebhookLink {
 
     /// The owner agrees to replace `current`, and only that.
     pub async fn allow_replacing(&self, current: String) -> Result<(), StoreError> {
-        self.db(move |store| store.set_setting(CONSENT, &current))
+        self.db(move |store, account| store.set_note(account, Note::WebhookConsent, &current))
             .await?;
         self.consent.notify_one();
         Ok(())
@@ -108,7 +102,7 @@ impl WebhookLink {
             let status = tunnel.borrow_and_update().clone();
             let (new, pause) = match status {
                 TunnelStatus::Online { public_url } => {
-                    let url = format!("{public_url}{WEBHOOK_PATH}");
+                    let url = format!("{public_url}{}", webhook_path(&self.account));
                     if tested.as_ref() != Some(&url) {
                         tested = None;
                         state.send_if_modified(|old| {
@@ -171,7 +165,12 @@ impl WebhookLink {
         let current = endpoint.map(|e| e.url).unwrap_or_default();
         if current != url {
             let (ours, consent) = self
-                .db(|store| Ok((store.setting(OURS)?, store.setting(CONSENT)?)))
+                .db(|store, account| {
+                    Ok((
+                        store.note(account, Note::WebhookOurs)?,
+                        store.note(account, Note::WebhookConsent)?,
+                    ))
+                })
                 .await?;
             let ours = ours.unwrap_or_default();
             let foreign = !current.is_empty() && !ours.lines().any(|line| line == current);
@@ -184,13 +183,13 @@ impl WebhookLink {
             } else {
                 format!("{url}\n{last}")
             };
-            self.db(move |store| {
+            self.db(move |store, account| {
                 if foreign {
-                    store.set_setting(REPLACED_WEBHOOK, &current)?;
+                    store.set_note(account, Note::WebhookReplaced, &current)?;
                     // For this one time.
-                    store.set_setting(CONSENT, "")?;
+                    store.set_note(account, Note::WebhookConsent, "")?;
                 }
-                store.set_setting(OURS, &ours)
+                store.set_note(account, Note::WebhookOurs, &ours)
             })
             .await?;
             self.client.set_webhook_endpoint(url).await?;
@@ -225,10 +224,10 @@ impl WebhookLink {
 
     async fn db<T: Send + 'static>(
         &self,
-        work: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
+        work: impl FnOnce(&Store, &ChannelId) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, StoreError> {
-        let store = self.store.clone();
-        tokio::task::spawn_blocking(move || work(&store))
+        let (store, account) = (self.store.clone(), self.account.clone());
+        tokio::task::spawn_blocking(move || work(&store, &account))
             .await
             .expect("the store does not panic")
     }

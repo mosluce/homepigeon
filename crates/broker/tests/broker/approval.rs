@@ -1,9 +1,10 @@
-use homepigeon_broker::{PUSH, Push};
+use homepigeon_broker::Push;
 use homepigeon_core::channel::SendError;
+use homepigeon_store::Note;
 
 use super::{delivery::quick, *};
 
-const ASKS: &str = "需要你的同意才能執行：Bash\n\ncommand：";
+const ASKS: &str = "「甲」需要你的同意才能執行：Bash\n\ncommand：";
 
 fn asks(command: &str) -> String {
     format!("{ASKS}{command} [允許] [拒絕]")
@@ -20,7 +21,7 @@ impl Fixture {
 
     async fn asked(&self, number: usize) {
         let since = Instant::now();
-        while self.store.pending_approvals().unwrap().len() != number {
+        while self.store.pending_approvals(&self.id).unwrap().len() != number {
             assert!(since.elapsed() < Duration::from_secs(5));
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -61,9 +62,10 @@ async fn requests_made_at_once_are_shown_one_after_the_other() {
     f.sees(&[&asks("one")]).await;
     f.asked(2).await;
     f.act(f.button(0)).await;
-    f.sees(&[&asks("one"), &asks("two")]).await;
+    let second = format!("第 2 個請求：{}", asks("two"));
+    f.sees(&[&asks("one"), &second]).await;
     f.act(f.button(1)).await;
-    f.sees(&[&asks("one"), &asks("two"), "[Allow, Deny]"]).await;
+    f.sees(&[&asks("one"), &second, "[Allow, Deny]"]).await;
 }
 
 #[tokio::test]
@@ -182,7 +184,10 @@ async fn the_console_can_decide() {
     f.say("ask ls").await;
     f.sees(&[&asks("ls")]).await;
     let broker = f.broker.as_ref().unwrap();
-    let id = f.store.pending_approvals().unwrap()[0].request.id.clone();
+    let id = f.store.pending_approvals(&f.id).unwrap()[0]
+        .request
+        .id
+        .clone();
     assert!(broker.decide(id.clone(), true).await.unwrap());
     assert!(!broker.decide(id, false).await.unwrap());
     f.settled("pending", 1).await;
@@ -197,7 +202,9 @@ async fn requests_are_pushed_only_if_the_owner_wants_that() {
         (Push::ApprovalsAndResults, 1),
     ] {
         let f = Fixture::with(quick(100)).await;
-        f.store.set_setting(PUSH, push.as_setting()).unwrap();
+        f.store
+            .set_note(&f.id, Note::Push, push.as_setting())
+            .unwrap();
         f.say("late ls").await;
         f.sees(&["處理中"]).await;
         f.agent.release.notify_one();

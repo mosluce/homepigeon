@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use homepigeon_core::{
     agent::{ApprovalId, ApprovalRequest, Decision},
-    channel::{Button, Outbound},
+    channel::{Button, ChannelId, Outbound},
     sensitive::Sensitive,
 };
 use homepigeon_store::{Store, StoreError};
@@ -20,12 +20,14 @@ use crate::text;
 /// its buttons on every channel.
 const MAX_SHOWN: usize = 2000;
 const MAX_TOOL: usize = 100;
+const MAX_TARGET: usize = 100;
 const ALLOW: &str = "allow:";
 const DENY: &str = "deny:";
 
 /// Adds a request and waits for the decision.
 pub async fn ask(
     store: Arc<Store>,
+    channel: &ChannelId,
     run: i64,
     request: ApprovalRequest,
     limit: Duration,
@@ -50,9 +52,9 @@ pub async fn ask(
         }
         if !matches!(timeout_at(deadline, decided.changed()).await, Ok(Ok(()))) {
             // A decision that came just before this stands, so look again.
-            let late = id.clone();
+            let (channel, late) = (channel.clone(), id.clone());
             blocking(&store, move |store| {
-                store.decide_approval(&late, Decision::TimedOut)
+                store.decide_approval(&channel, &late, Decision::TimedOut)
             })
             .await?;
         }
@@ -80,7 +82,34 @@ pub fn parse_tap(action: &str) -> Option<(ApprovalId, Decision)> {
     Some((ApprovalId::new(id), decision))
 }
 
-pub fn message(request: &ApprovalRequest) -> Outbound {
+/// What a well-known tool is about to do and to what, for the first line. Only
+/// says what the input says; the whole input is still shown.
+pub fn summary(request: &ApprovalRequest) -> Option<(&'static str, String)> {
+    let input: Value = serde_json::from_str(request.input.expose()).ok()?;
+    let (action, target) = match request.tool.as_str() {
+        "WebFetch" => ("讀取網頁", host(input["url"].as_str()?)?),
+        "WebSearch" => ("搜尋", input["query"].as_str()?),
+        "Write" => ("寫入檔案", input["file_path"].as_str()?),
+        "Edit" => ("修改檔案", input["file_path"].as_str()?),
+        _ => return None,
+    };
+    let (target, _) = shorten(&visible(target).replace(['\n', '\t'], " "), MAX_TARGET);
+    Some((action, target))
+}
+
+/// Nothing if it is not plain, so that no other site can be pretended.
+fn host(url: &str) -> Option<&str> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':');
+    (host.len() <= MAX_TARGET && !host.is_empty() && host.chars().all(plain)).then_some(host)
+}
+
+/// `agent` is the name of the one that asks, and `number` counts the requests
+/// of its run.
+pub fn message(request: &ApprovalRequest, number: u32, agent: Option<&str>) -> Outbound {
     let button = |label: &str, action: &str| Button {
         label: label.into(),
         action: Sensitive::new(format!("{action}{}", request.id.as_str())),
@@ -89,7 +118,13 @@ pub fn message(request: &ApprovalRequest) -> Outbound {
     let (tool, _) = shorten(&visible(&request.tool), MAX_TOOL);
     Outbound {
         note: (!whole).then(|| text::SHORTENED.to_string()),
-        text: Sensitive::new(format!("{}{tool}\n\n{input}", text::ASKS)),
+        text: Sensitive::new(match summary(request) {
+            Some((action, target)) => {
+                let asks = text::asks(agent, number, action);
+                format!("{asks}{target}\n\n{tool}\n{input}")
+            }
+            None => format!("{}{tool}\n\n{input}", text::asks(agent, number, "執行")),
+        }),
         buttons: vec![button(text::ALLOW, ALLOW), button(text::DENY, DENY)],
     }
 }
@@ -151,11 +186,12 @@ mod tests {
     use super::*;
 
     fn shown(tool: &str, input: &str) -> Outbound {
-        message(&ApprovalRequest {
+        let request = ApprovalRequest {
             id: ApprovalId::new("id"),
             tool: tool.into(),
             input: Sensitive::new(input.into()),
-        })
+        };
+        message(&request, 1, Some("程式"))
     }
 
     #[test]
@@ -167,6 +203,7 @@ mod tests {
         assert!(message.text.expose().ends_with(
             "Bash\n\ntimeout：5\ndescription：harmless\ncommand：rm -rf \"$HOME\"\n*_x_*"
         ));
+        assert!(message.text.expose().starts_with("「程式」需要你的同意"));
         assert_eq!(message.note, None);
         let actions: Vec<_> = message.buttons.iter().map(|b| b.action.expose()).collect();
         assert_eq!(actions, ["allow:id", "deny:id"]);
@@ -184,6 +221,47 @@ mod tests {
         assert_eq!(message.note.as_deref(), Some(text::SHORTENED));
         let tool = "t".repeat(5000);
         assert!(shown(&tool, "{}").text.expose().len() < 200);
+    }
+
+    #[test]
+    fn the_first_line_says_what_is_different() {
+        let first = |tool: &str, input: serde_json::Value| {
+            let shown = shown(tool, &input.to_string()).text.into_exposed();
+            assert!(shown.contains(&format!("\n\n{tool}\n")) || shown.contains("才能執行："));
+            shown.lines().next().unwrap().to_string()
+        };
+        let fetch = |url: &str| first("WebFetch", serde_json::json!({ "url": url, "prompt": "x" }));
+        let page = "「程式」需要你的同意才能讀取網頁：";
+        assert_eq!(fetch("https://wttr.in/A?b"), format!("{page}wttr.in"));
+        assert_eq!(fetch("http://a.example:80"), format!("{page}a.example:80"));
+        // Not the site that it seems to be.
+        for odd in [
+            "https://good.example@evil.example/",
+            "https://good.example\\@evil.example/",
+            "https://g\u{f6}od.example/",
+            "ftp://a.example",
+            "https:///a",
+            "",
+        ] {
+            assert_eq!(
+                fetch(odd),
+                "「程式」需要你的同意才能執行：WebFetch",
+                "{odd}"
+            );
+        }
+        let search = serde_json::json!({ "query": "a\nb\u{202e}" });
+        assert_eq!(
+            first("WebSearch", search),
+            r"「程式」需要你的同意才能搜尋：a b\u{202e}"
+        );
+        let edit = serde_json::json!({ "file_path": "/a/b", "new_string": "x" });
+        assert_eq!(
+            first("Edit", edit),
+            "「程式」需要你的同意才能修改檔案：/a/b"
+        );
+        // Codex shows its files in another way.
+        let files = serde_json::json!({ "files": "add /a" });
+        assert!(first("Edit", files).ends_with("執行：Edit"));
     }
 
     #[test]

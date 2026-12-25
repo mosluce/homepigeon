@@ -1,22 +1,22 @@
 //! The public URL: which one the owner chose, and what is running for it.
 
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use base64::{Engine as _, prelude::BASE64_STANDARD};
-use homepigeon_channel_line::{
-    client::Client,
-    link::{LinkState, Pace, WebhookLink},
-};
 use homepigeon_core::{
     sensitive::Sensitive,
     tunnel::{Tunnel, TunnelStatus},
 };
 use homepigeon_store::secrets::SecretName;
 use homepigeon_tunnel::{Cloudflared, OwnUrl, PublicUrl, Release};
-use tokio::{sync::watch, time::sleep};
+use tokio::{
+    net::TcpListener,
+    sync::watch,
+    time::{sleep, timeout},
+};
 use tokio_util::sync::CancellationToken;
 
-use crate::{Engine, Field, LINK_VERIFIED, RETRY, Refused, YES, lock};
+use crate::{Engine, Field, RETRY, Refused, YES, lock};
 
 const KIND: &str = "public_kind";
 const URL: &str = "public_url";
@@ -25,6 +25,8 @@ const TOKEN_SAVED: &str = "tunnel_token_saved";
 /// Fixed, because named tunnels and the user's own proxies have to point at
 /// it. Not registered for anything else.
 const DEFAULT_PORT: u16 = 47_381;
+/// For connections that do not end on their own.
+const CLOSING: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublicKind {
@@ -67,11 +69,7 @@ pub enum PublicState {
     /// It has to be installed, or downloaded with the owner's consent.
     NeedsCloudflared,
     Problem(String),
-    Running {
-        tunnel: watch::Receiver<TunnelStatus>,
-        webhook: watch::Receiver<LinkState>,
-        link: Arc<WebhookLink>,
-    },
+    Running(watch::Receiver<TunnelStatus>),
 }
 
 /// Of cloudflared.
@@ -138,14 +136,14 @@ impl Engine {
                         "這不是 cloudflared 的 tunnel token，請從 Cloudflare 重新複製。",
                     )
                 })?;
-                self.with_secrets(move |secrets| secrets.set(SecretName::TunnelToken, &token))
+                self.with_secrets(move |secrets| secrets.set(&SecretName::TunnelToken, &token))
                     .await?;
                 token_saved = true;
             } else if !token_saved {
                 return Err(Refused::field(Field::TunnelToken, "請填入 tunnel token。"));
             }
         } else if token_saved {
-            self.with_secrets(|secrets| secrets.delete(SecretName::TunnelToken))
+            self.with_secrets(|secrets| secrets.delete(&SecretName::TunnelToken))
                 .await?;
             token_saved = false;
         }
@@ -154,13 +152,13 @@ impl Engine {
             store.set_setting(URL, &url)?;
             store.set_setting(PORT, &port.to_string())?;
             store.set_setting(TOKEN_SAVED, if token_saved { YES } else { "" })?;
-            store.set_setting(LINK_VERIFIED, "")
+            store.verify_all_again()
         })
         .await?;
         if port == before.port {
             self.public_settings.send_replace(());
         } else {
-            self.line_settings.send_replace(());
+            self.port_settings.send_replace(());
         }
         Ok(())
     }
@@ -215,14 +213,6 @@ impl Engine {
         Ok(())
     }
 
-    /// The owner agrees that LINE stops sending messages to `current`.
-    pub async fn replace_webhook(&self, current: String) -> Result<(), Refused> {
-        if let PublicState::Running { link, .. } = self.public_state() {
-            link.allow_replacing(current).await?;
-        }
-        Ok(())
-    }
-
     fn programs(&self) -> PathBuf {
         self.dir.join("bin")
     }
@@ -252,7 +242,7 @@ impl Engine {
             return Ok(Plan::Run(Arc::new(Cloudflared::quick(program))));
         }
         let token = self
-            .with_secrets(|secrets| secrets.get(SecretName::TunnelToken))
+            .with_secrets(|secrets| secrets.get(&SecretName::TunnelToken))
             .await?
             .ok_or_else(|| Refused::invalid("找不到 tunnel token，請重新設定。"))?;
         Ok(Plan::Run(Arc::new(Cloudflared::named(
@@ -262,14 +252,93 @@ impl Engine {
         ))))
     }
 
-    /// Runs the chosen tunnel to `target`, and tells LINE about it.
-    pub(crate) async fn serve_public(
+    /// Receives the webhooks of all accounts, and runs the tunnel to them, as
+    /// long as there is an account.
+    pub(crate) async fn serve_webhooks(&self, shutdown: &CancellationToken) {
+        while !shutdown.is_cancelled() {
+            // A change from here on is noticed.
+            let mut accounts = self.accounts_changed.subscribe();
+            let mut port = self.port_settings.subscribe();
+            let mut retry = false;
+            if !lock(&self.accounts).is_empty() {
+                let stop = shutdown.child_token();
+                let problem = self.listen(&mut accounts, &mut port, &stop).await;
+                retry = problem.is_some();
+                *lock(&self.public) = match problem {
+                    Some(problem) => PublicState::Problem(problem),
+                    None => PublicState::NotConfigured,
+                };
+                if !retry {
+                    continue;
+                }
+            }
+            tokio::select! {
+                () = sleep(RETRY), if retry => {}
+                _ = accounts.changed() => {}
+                _ = port.changed() => {}
+                () = shutdown.cancelled() => {}
+            }
+        }
+    }
+
+    /// Runs until `stop`, the last account is removed or the port changes, or
+    /// returns the problem.
+    async fn listen(
         &self,
-        target: SocketAddr,
-        client: Client,
+        accounts: &mut watch::Receiver<()>,
+        port_settings: &mut watch::Receiver<()>,
         stop: &CancellationToken,
-    ) {
-        let client = Arc::new(client);
+    ) -> Option<String> {
+        let port = match self.public_settings().await {
+            Ok(settings) => settings.port,
+            Err(error) => return Some(error.to_string()),
+        };
+        // Only reachable from this computer; the tunnel does the rest.
+        let listener = match TcpListener::bind(("127.0.0.1", port)).await {
+            Ok(listener) => listener,
+            Err(error) => {
+                tracing::warn!(%error, port, "the webhook port cannot be used");
+                return Some(format!(
+                    "無法使用連接埠 {port}，可能已有其他程式在使用。請在公開網址的設定換一個。"
+                ));
+            }
+        };
+        let address = listener.local_addr().ok()?;
+        *lock(&self.listening) = Some(address);
+        tracing::info!(%address, "the webhooks can be reached");
+        let receive = async {
+            let running = self.webhooks.serve(listener, stop.clone());
+            tokio::pin!(running);
+            let result = tokio::select! {
+                result = &mut running => result,
+                () = stop.cancelled() => timeout(CLOSING, running).await.unwrap_or(Ok(())),
+            };
+            stop.cancel();
+            result.err().map(|error| {
+                tracing::error!(%error, "the webhooks cannot be received");
+                "執行時發生內部錯誤，會自動重試。".to_string()
+            })
+        };
+        let watch = async {
+            while !stop.is_cancelled() {
+                tokio::select! {
+                    _ = accounts.changed() => {
+                        if lock(&self.accounts).is_empty() {
+                            stop.cancel();
+                        }
+                    }
+                    _ = port_settings.changed() => stop.cancel(),
+                    () = stop.cancelled() => {}
+                }
+            }
+        };
+        let (problem, (), ()) = tokio::join!(receive, self.serve_public(address, stop), watch);
+        *lock(&self.listening) = None;
+        problem
+    }
+
+    /// Runs the chosen tunnel to `target`.
+    async fn serve_public(&self, target: SocketAddr, stop: &CancellationToken) {
         while !stop.is_cancelled() {
             // A change from here on is noticed.
             let mut changed = self.public_settings.subscribe();
@@ -279,17 +348,9 @@ impl Engine {
                 Ok(Plan::Run(tunnel)) => {
                     let round = stop.child_token();
                     let (status, statuses) = watch::channel(TunnelStatus::Starting);
-                    let (link_state, link_states) = watch::channel(LinkState::NoTunnel);
-                    let link = Arc::new(WebhookLink::new(
-                        client.clone(),
-                        self.store.clone(),
-                        Pace::default(),
-                    ));
-                    *lock(&self.public) = PublicState::Running {
-                        tunnel: statuses.clone(),
-                        webhook: link_states.clone(),
-                        link: link.clone(),
-                    };
+                    *lock(&self.public) = PublicState::Running(statuses.clone());
+                    // Every account tells LINE about it.
+                    self.tunnel.send_replace(Some(statuses));
                     let run = async {
                         while !round.is_cancelled() {
                             let result = tunnel.run(target, status.clone(), round.clone()).await;
@@ -311,12 +372,8 @@ impl Engine {
                             () = round.cancelled() => {}
                         }
                     };
-                    tokio::join!(
-                        run,
-                        link.run(statuses, link_state, round.clone()),
-                        self.remember_success(link_states, &round),
-                        watch_settings,
-                    );
+                    tokio::join!(run, watch_settings);
+                    self.tunnel.send_replace(None);
                     continue;
                 }
             };
@@ -327,24 +384,6 @@ impl Engine {
                 _ = changed.changed() => {}
                 () = stop.cancelled() => {}
             }
-        }
-        *lock(&self.public) = PublicState::NotConfigured;
-    }
-
-    async fn remember_success(
-        &self,
-        mut state: watch::Receiver<LinkState>,
-        round: &CancellationToken,
-    ) {
-        let connected = state.wait_for(|state| matches!(state, LinkState::Connected { .. }));
-        let connected = tokio::select! {
-            result = connected => result.is_ok(),
-            () = round.cancelled() => false,
-        };
-        if connected
-            && let Err(error) = self.db(|store| store.set_setting(LINK_VERIFIED, YES)).await
-        {
-            tracing::error!(%error, "the finished setup could not be saved");
         }
     }
 }

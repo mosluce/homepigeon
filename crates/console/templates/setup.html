@@ -13,7 +13,7 @@
 <li><code>/stop</code> 停止目前的工作</li>
 <li><code>/status</code> 查看狀態</li>
 </ul>
-<p>不想打指令的話，可以<a href="rich-menu">開啟圖文選單</a>，在聊天室下方顯示按鈕。</p>
+<p>不想打指令的話，可以{% if let Some(a) = f.account() %}<a href="rich-menu?id={{ a.line.id()|urlencode }}">開啟圖文選單</a>{% endif %}，在聊天室下方顯示按鈕。</p>
 <p>執行超過約 50 秒時，會先收到「查看結果」按鈕，點一下就能取得回覆。電腦休眠或關機時收不到訊息。</p>
 <p>想在每次登入電腦時自動啟動，可以到<a href="settings">設定</a>開啟。</p>
 <p><a href="status">查看狀態</a></p>
@@ -25,8 +25,10 @@
 {% else if step == "environment" %}<h2>檢查這台電腦</h2>{% include "forms/environment.html" %}
 {% else if step == "working-dir" %}<h2>選擇工作目錄</h2>{% include "forms/working_dir.html" %}
 {% else if step == "line" %}<h2>連結 LINE 官方帳號</h2>{% include "forms/line.html" %}
-{% else if step == "public" %}<h2>取得公開網址</h2>{% include "forms/public.html" %}
-{% else %}<h2>配對你的 LINE 帳號</h2>{% include "forms/pairing.html" %}{% endif %}
+{% else if step == "public" %}<h2>取得公開網址</h2>{% if let Some(a) = f.account() %}<div id="webhook-live" data-live><ul class="parts">{% call macros::part(a.webhook()) %}{% endcall %}</ul>
+{% include "forms/webhook.html" %}</div>{% endif %}
+{% include "forms/public.html" %}
+{% else %}<h2>配對你的 LINE 帳號</h2>{% if let Some(a) = f.account() %}{% include "forms/pairing.html" %}{% endif %}{% endif %}
 </section>
 <p class="muted">可以隨時離開，下次會從這一步繼續。已完成的步驟可在<a href="settings">設定</a>修改。</p>
 <div id="setup-live" data-live></div>

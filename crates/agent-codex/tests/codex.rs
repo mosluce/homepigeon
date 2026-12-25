@@ -47,7 +47,7 @@ impl RunHost for Host {
 
 struct Fixture {
     dir: tempfile::TempDir,
-    agent: CodexAgent,
+    agent: Arc<CodexAgent>,
     host: Arc<Host>,
 }
 
@@ -62,7 +62,16 @@ impl Fixture {
         let script = script(dir.path(), variables, before);
         Self {
             dir,
-            agent: CodexAgent::new(Some(script)),
+            agent: Arc::new(CodexAgent::new(Some(script))),
+            host: Arc::default(),
+        }
+    }
+
+    /// The same agent in another directory, for someone else.
+    fn beside(&self) -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+            agent: self.agent.clone(),
             host: Arc::default(),
         }
     }
@@ -211,7 +220,9 @@ async fn failures_are_told_apart() {
     assert_eq!(crash, "boom [redacted]");
 
     let mut missing = Fixture::new("");
-    missing.agent = CodexAgent::new(Some(missing.dir.path().join("nothing-here")));
+    missing.agent = Arc::new(CodexAgent::new(Some(
+        missing.dir.path().join("nothing-here"),
+    )));
     assert_eq!(missing.run("x", None).await, Err(AgentError::NotFound));
 }
 
@@ -273,6 +284,27 @@ async fn stopping_ends_the_whole_process_tree() {
     f.assert_no_heartbeat().await;
 }
 
+#[tokio::test]
+async fn stopping_one_run_leaves_the_processes_of_another() {
+    let first = Fixture::new("hang");
+    let second = first.beside();
+    let cancel = CancellationToken::new();
+    let later = async {
+        while second.heartbeats() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        stop(&first).await;
+        first.assert_no_heartbeat().await;
+        let before = second.heartbeats();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(second.heartbeats() > before, "the other one was stopped");
+        cancel.cancel();
+    };
+    let (result, ()) = tokio::join!(second.run_until("x", None, cancel.clone()), later);
+    assert_eq!(result, Err(AgentError::Cancelled));
+    second.assert_no_heartbeat().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_cli_that_ignores_the_request_to_stop_is_killed_with_its_children() {
@@ -328,6 +360,33 @@ async fn an_action_runs_only_after_it_was_allowed() {
             assert_eq!(asked_input, *input);
         }
     }
+}
+
+#[tokio::test]
+async fn questions_of_runs_at_the_same_time_are_kept_apart() {
+    let first = Fixture::new("command");
+    let second = first.beside();
+    *second.host.decision.lock().unwrap() = Some(Decision::Allow);
+    let cancel = CancellationToken::new();
+    let later = async {
+        while first.host.asked.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The first one still waits for an answer.
+        second.run("two", None).await.unwrap();
+        cancel.cancel();
+    };
+    let (result, ()) = tokio::join!(first.run_until("one", None, cancel.clone()), later);
+    assert_eq!(result, Err(AgentError::Cancelled));
+    for (f, own, other) in [(&first, "one", "two"), (&second, "two", "one")] {
+        let asked = f.host.asked.lock().unwrap();
+        let [(_, input)] = &asked[..] else {
+            panic!("{asked:?}");
+        };
+        assert!(input.contains(own) && !input.contains(other), "{input}");
+    }
+    assert!(second.dir.path().join("ran").exists());
+    assert!(!first.dir.path().join("ran").exists());
 }
 
 #[tokio::test]
@@ -406,7 +465,7 @@ async fn real(items: Vec<Value>) -> Fixture {
     let program = std::env::var("REAL_CODEX").expect("REAL_CODEX names the program");
     let variables = [("CODEX_HOME", home.to_str().unwrap())];
     let script = script_for(&program, f.dir.path(), &variables, "");
-    f.agent = CodexAgent::new(Some(script));
+    f.agent = Arc::new(CodexAgent::new(Some(script)));
     f
 }
 

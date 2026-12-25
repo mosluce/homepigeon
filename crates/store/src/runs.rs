@@ -9,7 +9,7 @@ use homepigeon_core::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{Result, Store, unix_millis};
+use crate::{AgentProfile, Result, Store, unix_millis};
 
 /// Takes the run's id, the text and the time.
 pub(crate) const ADD_RUN_MESSAGE: &str = "
@@ -31,6 +31,11 @@ pub struct StartedRun {
     pub prompt: Sensitive<String>,
     /// What this chat talked about before.
     pub session: Option<SavedSession>,
+    /// `None` if none was set up.
+    pub agent: Option<AgentProfile>,
+    /// The owner does not know yet that this agent took over from another
+    /// one: how many runs that stopped.
+    pub took_over: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,21 +58,27 @@ pub struct Workload {
 }
 
 impl Store {
-    /// Starts the run that has waited longest. Must not be called while
-    /// another one is running.
-    pub fn start_next_run(&self) -> Result<Option<StartedRun>> {
+    /// Starts the run of the channel that has waited longest. Must not be
+    /// called while another one is running there.
+    pub fn start_next_run(&self, channel: &ChannelId) -> Result<Option<StartedRun>> {
         let mut connection = self.connection();
         let transaction = connection.transaction()?;
         let next = transaction
             .query_row(
                 "SELECT runs.id, runs.channel_id, runs.chat_id, events.body,
-                        sessions.session_id, sessions.working_dir
+                        sessions.session_id, sessions.working_dir,
+                        agents.id, agents.name, agents.kind, agents.working_dir,
+                        channel_agents.stopped_runs
                  FROM runs
                  JOIN events ON events.id = runs.event_id
                  LEFT JOIN sessions ON sessions.channel_id = runs.channel_id
                                    AND sessions.chat_id = runs.chat_id
-                 WHERE runs.state = 'queued' ORDER BY runs.id LIMIT 1",
-                [],
+                 LEFT JOIN agents ON agents.id = runs.agent_id
+                 LEFT JOIN channel_agents ON channel_agents.channel_id = runs.channel_id
+                                         AND channel_agents.agent_id = runs.agent_id
+                 WHERE runs.state = 'queued' AND runs.channel_id = ?1
+                 ORDER BY runs.id LIMIT 1",
+                [channel.as_str()],
                 |row| {
                     let session: Option<String> = row.get(4)?;
                     let working_dir: Option<String> = row.get(5)?;
@@ -82,6 +93,16 @@ impl Store {
                             id: SessionId::new(id),
                             working_dir: dir.into(),
                         }),
+                        agent: match row.get::<_, Option<i64>>(6)? {
+                            Some(id) => Some(AgentProfile {
+                                id,
+                                name: row.get(7)?,
+                                kind: row.get(8)?,
+                                working_dir: PathBuf::from(row.get::<_, String>(9)?),
+                            }),
+                            None => None,
+                        },
+                        took_over: row.get(10)?,
                     })
                 },
             )
@@ -171,18 +192,30 @@ impl Store {
             params![run, now],
         )?;
         transaction.execute(ADD_RUN_MESSAGE, params![run, message, now])?;
+        if end != RunEnd::Interrupted {
+            // The message told that its agent took over.
+            transaction.execute(
+                "UPDATE channel_agents SET stopped_runs = NULL
+                 WHERE (channel_id, agent_id) IN
+                       (SELECT channel_id, agent_id FROM runs WHERE id = ?1)",
+                [run],
+            )?;
+        }
         transaction.commit()?;
         Ok(true)
     }
 
-    /// Call once at startup. Ends the run that a crash cut off, since running
-    /// it again could repeat what it did. Returns the number of such runs.
-    pub fn interrupt_running(&self, notice: &str) -> Result<usize> {
+    /// Call once at startup. Ends the run of the channel that a crash cut off,
+    /// since running it again could repeat what it did. Returns the number of
+    /// such runs.
+    pub fn interrupt_running(&self, channel: &ChannelId, notice: &str) -> Result<usize> {
         let running: Option<i64> = self
             .connection()
-            .query_row("SELECT id FROM runs WHERE state = 'running'", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT id FROM runs WHERE state = 'running' AND channel_id = ?1",
+                [channel.as_str()],
+                |row| row.get(0),
+            )
             .optional()?;
         match running {
             Some(run) => Ok(self.finish_run(run, RunEnd::Interrupted, notice)?.into()),
@@ -199,12 +232,14 @@ impl Store {
         Ok(())
     }
 
-    pub fn workload(&self) -> Result<Workload> {
+    pub fn workload(&self, channel: &ChannelId) -> Result<Workload> {
         Ok(self.connection().query_row(
-            "SELECT (SELECT count(*) FROM runs WHERE state = 'queued'),
-                    (SELECT count(*) FROM approvals WHERE state = 'pending'),
-                    (SELECT max(id) FROM runs WHERE state IN ('queued', 'running'))",
-            [],
+            "SELECT (SELECT count(*) FROM runs WHERE state = 'queued' AND channel_id = ?1),
+                    (SELECT count(*) FROM approvals JOIN runs ON runs.id = run_id
+                     WHERE approvals.state = 'pending' AND channel_id = ?1),
+                    (SELECT max(id) FROM runs
+                     WHERE state IN ('queued', 'running') AND channel_id = ?1)",
+            [channel.as_str()],
             |row| {
                 Ok(Workload {
                     queued: row.get(0)?,

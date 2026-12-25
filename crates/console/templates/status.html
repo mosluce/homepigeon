@@ -6,51 +6,54 @@
 {% call macros::flash(flash) %}{% endcall %}
 {# What changes all the time is apart from the buttons, which stop working for a moment when their part changes. #}
 <div id="now-live" data-live>
-<ol class="route" aria-label="訊息經過的路線">{% for stop in route %}
-<li class="{{ stop.level }}">{% if stop.is_here %}{% call macros::pigeon() %}{% endcall %}{% endif %}<span class="dot" aria-hidden="true"></span><strong>{{ stop.name }}</strong><span class="state">{{ stop.text }}</span></li>{% endfor %}
-</ol>
+{% if routes.len() == 1 %}{% for way in routes %}{% call macros::route(way) %}{% endcall %}{% endfor %}{% endif %}
 <div class="headline">
 <h1>{{ headline.title }}</h1>
 {% if !headline.text.is_empty() %}<p>{{ headline.text }}</p>{% endif %}
-{% if let Some(r) = running.as_ref() %}<p>{% if !r.lasted.is_empty() %}已執行 {{ r.lasted }}。{% endif %}{% if queued > 0 %}排隊中：{{ queued }} 則{% endif %}</p>
-{% else if queued > 0 %}<p>排隊中：{{ queued }} 則</p>{% endif %}
+{% for r in running %}{% if !r.lasted.is_empty() %}<p>{% if running.len() > 1 %}{{ r.account }}{% endif %}已執行 {{ r.lasted }}。</p>{% endif %}{% endfor %}
+{% for account in accounts %}{% if account.queued > 0 %}<p>{% if accounts.len() > 1 %}「{{ account.name }}」{% endif %}排隊中：{{ account.queued }} 則</p>{% endif %}{% endfor %}
 </div>
 </div>
 {% if unfinished %}<p class="center"><a class="button" href="setup">繼續設定</a></p>{% endif %}
 <div id="approvals-live" data-live>
 {% for a in approvals %}
 <section class="card">
-<h2>想使用 {{ a.tool }}</h2>
+<h2>{% if a.number > 1 %}第 {{ a.number }} 個請求：{% endif %}{{ a.agent }}想{% if let Some((action, target)) = a.summary.as_ref() %}{{ action }} {{ target }}{% else %}使用 {{ a.tool }}{% endif %}</h2>
+<p class="muted">{{ a.tool }}{% if !a.account.is_empty() %}，官方帳號：{{ a.account }}{% endif %}</p>
 <pre>{{ a.input }}</pre>
 <form class="row" method="post" action="decide"><input type="hidden" name="id" value="{{ a.id }}">
 <button name="decision" value="allow">允許這一次</button><button class="danger" name="decision" value="deny">拒絕</button></form>
 </section>
 {% endfor %}
 </div>
+{# What waits for the owner comes before the ways of several accounts. #}
+<div id="ways-live" data-live>
+{% if routes.len() > 1 %}{% for way in routes %}
+<section class="card way"><h2><a href="{{ way.link }}">{{ way.name }}</a></h2>
+{% call macros::route(way) %}{% endcall %}</section>
+{% endfor %}{% endif %}
+</div>
 <div id="problems-live" data-live>
-{% for part in parts %}{% if part.is_problem() %}
-<section class="card">
-<h2>{{ part.name }}</h2>
-<p>{{ part.text }}</p>
-{% if !part.hint.is_empty() %}<p class="muted">{{ part.hint }}</p>{% endif %}
-{% if !part.item.is_empty() %}<p><a class="button" href="settings?open={{ part.item }}#{{ part.item }}">前往設定</a></p>{% endif %}
-</section>
-{% endif %}{% endfor %}
+{% for part in parts %}{% if part.is_problem() %}{% call macros::problem(part, "") %}{% endcall %}{% endif %}{% endfor %}
+{% for account in accounts %}{% for part in account.parts %}{% if part.is_problem() %}{% call macros::problem(part, account.title(accounts.len())) %}{% endcall %}{% endif %}{% endfor %}{% endfor %}
 </div>
 <div id="run-live" data-live>
-{% if let Some(r) = running.as_ref() %}
+{% for r in running %}
 <section class="card">
 <h2>目前的工作</h2>
 <p><a class="prompt" href="run?id={{ r.id }}">{{ r.prompt }}</a></p>
+<p class="muted">{% if !r.agent.is_empty() %}由 {{ r.agent }} 執行{% endif %}{% if !r.account.is_empty() %}，來自{{ r.account }}{% endif %}</p>
 <form method="post" action="stop"><input type="hidden" name="run" value="{{ r.id }}"><button class="danger">停止這個工作</button></form>
 </section>
-{% endif %}
+{% endfor %}
 </div>
 <h2>最近的工作</h2>
 <div id="recent-live" data-live>
 {% if recent.is_empty() %}<p class="muted">還沒有紀錄。從 LINE 傳送訊息後，會顯示在這裡。</p>{% else %}<ul class="runs card">{% for r in recent %}{% call macros::run(r) %}{% endcall %}{% endfor %}</ul>{% endif %}
 </div>
 <details class="card"><summary>連線細節</summary>
-<ul class="parts" id="parts-live" data-live>{% for part in parts %}{% call macros::part(part) %}{% endcall %}{% endfor %}</ul>
+<div id="parts-live" data-live><ul class="parts">{% for part in parts %}{% call macros::part(part) %}{% endcall %}{% endfor %}</ul>
+{% for account in accounts %}<h3><a href="account?id={{ account.id|urlencode }}">{{ account.name }}</a></h3>
+<ul class="parts">{% for part in account.parts %}{% call macros::part(part) %}{% endcall %}{% endfor %}</ul>{% endfor %}</div>
 </details>
 {% endblock %}

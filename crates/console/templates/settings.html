@@ -8,14 +8,8 @@
 
 <h2>一般</h2>
 <div class="items card">
-<div class="item" id="working-dir">
-<details{% if open == "working-dir" %} open{% endif %}><summary>{% let now = f.value("working-dir") %}<span class="what"><strong>工作目錄</strong><small id="working-dir-now" data-live><span class="{{ now.0 }}">{{ now.1 }}</span></small></span><span class="change" aria-hidden="true">更換</span></summary>
-<div class="body">{% if open == "working-dir" %}{% call macros::result(f.flash, "working-dir") %}{% endcall %}{% endif %}
-{% include "forms/working_dir.html" %}</div></details>
-{% if open != "working-dir" %}{% call macros::result(f.flash, "working-dir") %}{% endcall %}{% endif %}
-</div>
 <div class="item" id="public">
-<details{% if open == "public" %} open{% endif %}><summary>{% let now = f.value("public") %}<span class="what"><strong>公開網址</strong><small id="public-now" data-live><span class="{{ now.0 }}">{{ now.1 }}</span></small></span><span class="change" aria-hidden="true">變更</span></summary>
+<details{% if open == "public" %} open{% endif %}><summary>{% let now = f.public_value() %}<span class="what"><strong>公開網址</strong><small id="public-now" data-live><span class="{{ now.0 }}">{{ now.1 }}</span></small></span><span class="change" aria-hidden="true">變更</span></summary>
 <div class="body">{% if open == "public" %}{% call macros::result(f.flash, "public") %}{% endcall %}{% endif %}
 {% include "forms/public.html" %}</div></details>
 {% if open != "public" %}{% call macros::result(f.flash, "public") %}{% endcall %}{% endif %}
@@ -37,52 +31,37 @@
 </div>
 
 <h2>Agents</h2>
-<div class="items card" id="agent">
-{% if f.o.agent_kind.is_some() %}
-<div class="item">
-<details{% if open == "agent" %} open{% endif %}><summary>{% let now = f.value("agent") %}<span class="what"><strong>{{ f.agent_name() }}</strong> <span class="used">使用中</span><small id="agent-now" data-live><span class="{{ now.0 }}">{{ now.1 }}</span></small></span><span class="change" aria-hidden="true">查看</span></summary>
-<div class="body">{% if open == "agent" %}{% call macros::result(f.flash, "agent") %}{% endcall %}{% endif %}
-{% include "forms/agent.html" %}</div></details>
-{% if open != "agent" %}{% call macros::result(f.flash, "agent") %}{% endcall %}{% endif %}
+<div class="items card" id="agents">
+{% call macros::result(f.flash, "agents") %}{% endcall %}
+{% for agent in f.o.agents %}
+<div class="item"><div class="line"><span class="what"><strong>{{ agent.name }}</strong><small>{{ f.kind_name(agent) }}{% let answers = f.answers(agent) %}{% if !answers.is_empty() %}，正在回覆{{ answers }}{% endif %}<br><code>{{ agent.working_dir.display() }}</code></small></span><a href="agent?agent={{ agent.id }}">修改</a></div></div>
+{% endfor %}
+<div class="item"><div class="line">{% if f.o.agents.is_empty() %}<span class="what">還沒有 agent。</span><a href="setup">繼續設定</a>{% else %}<span class="what"><small>每個 agent 有自己的名稱、平台與工作目錄。</small></span><a class="button plain" href="agent">新增 agent</a>{% endif %}</div></div>
 </div>
-{% else %}{% call macros::result(f.flash, "agent") %}{% endcall %}{% endif %}
-{% for (kind, maker) in f.agents() %}{% if f.o.agent_kind != Some(*kind) %}
-<div class="item">
-<details><summary><span class="what"><strong>{{ kind.name() }}</strong><small>{{ maker }}</small></span><span class="change" aria-hidden="true">{% if f.o.agent_kind.is_some() %}改用{% else %}使用{% endif %}</span></summary>
-<div class="body"><p>之後的訊息會開始新的對話。還沒安裝或登入時，會接著顯示要怎麼完成。</p>
-<form method="post" action="choose-agent"><button name="kind" value="{{ kind.as_str() }}">{% if f.o.agent_kind.is_some() %}改用{% else %}使用{% endif %} {{ kind.name() }}</button></form></div></details>
+
+<h2>平台</h2>
+<div class="items card">
+{% for p in f.platforms() %}
+<div class="item" id="{{ p.kind() }}">
+<details{% if open == p.kind() %} open{% endif %}><summary>{% let now = p.value() %}<span class="what"><strong>{{ p.name() }}</strong><small id="{{ p.kind() }}-now" data-live><span class="{{ now.0 }}">{{ now.1 }}</span></small></span><span class="change" aria-hidden="true">{% if p.p.used %}查看{% else %}加入{% endif %}</span></summary>
+<div class="body">{% if open == p.kind() %}{% call macros::result(f.flash, p.kind()) %}{% endcall %}{% endif %}
+<p>Agent 使用的程式。同一個平台只有一份登入，由使用它的 agent 共用。</p>
+<div id="platform-{{ p.kind() }}-live" data-live><ul class="parts"{% if p.is_checking() %} data-busy{% endif %}>{% for part in p.parts() %}{% call macros::part(part) %}{% endcall %}{% endfor %}</ul>
+{% include "forms/agent_help.html" %}</div>
+<form method="post" action="platform"><button class="plain" name="kind" value="{{ p.kind() }}">{% if p.p.used %}重新檢查{% else %}加入{% endif %} {{ p.name() }}</button></form>
+{% if p.p.used %}{% include "forms/program.html" %}{% endif %}</div></details>
+{% if open != p.kind() %}{% call macros::result(f.flash, p.kind()) %}{% endcall %}{% endif %}
 </div>
-{% endif %}{% endfor %}
+{% endfor %}
 </div>
 
 <h2>LINE</h2>
-<div class="items card">
-<div class="item" id="line">
-<details{% if open == "line" %} open{% endif %}><summary>{% let now = f.value("line") %}<span class="what"><strong>憑證</strong><small id="line-now" data-live><span class="{{ now.0 }}">{{ now.1 }}</span></small></span><span class="change" aria-hidden="true">更換</span></summary>
-<div class="body">{% if open == "line" %}{% call macros::result(f.flash, "line") %}{% endcall %}{% endif %}
-{% include "forms/line.html" %}</div></details>
-{% if open != "line" %}{% call macros::result(f.flash, "line") %}{% endcall %}{% endif %}
-</div>
-<div class="item" id="pairing">
-<details{% if open == "pairing" %} open{% endif %}><summary>{% let now = f.value("pairing") %}<span class="what"><strong>配對</strong><small id="pairing-now" data-live><span class="{{ now.0 }}">{{ now.1 }}</span></small></span><span class="change" aria-hidden="true">變更</span></summary>
-<div class="body">{% if open == "pairing" %}{% call macros::result(f.flash, "pairing") %}{% endcall %}{% endif %}
-{% include "forms/pairing.html" %}</div></details>
-{% if open != "pairing" %}{% call macros::result(f.flash, "pairing") %}{% endcall %}{% endif %}
-</div>
-<div class="item" id="rich-menu">
-{# Asks LINE, so the script loads it once after the rest of the page. #}
-<div data-load="rich-menu-row"><div class="line"><span class="what"><strong>圖文選單</strong><small data-loading="查詢中…">在 LINE 聊天室下方顯示新對話、停止與狀態按鈕</small></span><a href="rich-menu">查看與變更</a></div></div>
-{% call macros::result(f.flash, "rich-menu") %}{% endcall %}
-</div>
-<div class="item" id="push">
-<form class="line" method="post" action="push"><span class="what"><strong id="push-name">主動通知</strong><small>預設只用免費的回覆訊息。開啟後會<strong>消耗官方帳號的訊息額度</strong>，超過方案額度可能產生費用或無法傳送。</small></span>
-<span class="row"><select name="push" aria-labelledby="push-name">
-<option value="off"{% if f.push_is("off") %} selected{% endif %}>關閉</option>
-<option value="approvals"{% if f.push_is("approvals") %} selected{% endif %}>只通知權限請求</option>
-<option value="approvals_and_results"{% if f.push_is("approvals_and_results") %} selected{% endif %}>通知權限請求與結果</option>
-</select><button data-changed>儲存</button></span></form>
-{% call macros::result(f.flash, "push") %}{% endcall %}
-{% if f.o.push_quota_exhausted %}<p class="flash bad">官方帳號的訊息額度已用完。結果仍會保留，在 LINE 點「查看結果」或傳送任何訊息即可取得。</p>{% endif %}
-</div>
+<div class="items card" id="accounts">
+{% call macros::result(f.flash, "accounts") %}{% endcall %}
+{% if let Some(a) = f.account() %}{% include "account_items.html" %}
+{% else %}{% for account in f.accounts() %}{% let part = account.summary() %}
+<div class="item"><div class="line"><span class="what"><strong>{{ account.name }}</strong><small id="account-{{ account.id }}-now" data-live>{{ account.basic_id }}，由「{{ account.agent }}」回覆<br><span class="{{ part.level }}">{{ part.text }}</span></small></span><a href="account?id={{ account.id|urlencode }}">設定</a></div></div>
+{% endfor %}{% endif %}
+<div class="item"><div class="line">{% if f.o.accounts.is_empty() %}<span class="what">還沒有連結官方帳號。</span><a href="setup">繼續設定</a>{% else %}<span class="what"><small>可以連結多個官方帳號，各由一個 agent 回覆，工作會同時執行。</small></span><a class="button plain" href="add-account">新增官方帳號</a>{% endif %}</div></div>
 </div>
 {% endblock %}

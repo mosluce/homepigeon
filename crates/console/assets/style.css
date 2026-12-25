@@ -23,7 +23,7 @@ nav a[aria-current] { background: var(--face); color: var(--ink); font-weight: 6
 a { color: var(--accent); }
 a.brand, a.prompt { color: inherit; }
 h1 { font-size: 1.65rem; line-height: 1.35; margin: 1rem 0; text-wrap: balance; }
-h2 { font-size: 1.1rem; margin: 2rem 0 .6rem; }
+h2 { font-size: 1.1rem; margin: 2rem 0 .6rem; } h3 { font-size: 1rem; margin: 1.25rem 0 .25rem; }
 :is(section, .card) > :first-child { margin-top: 0; }
 :is(section, .card) > :last-child { margin-bottom: 0; }
 :is(section, .card) > p:last-child > a.button { margin-bottom: .2rem; }
@@ -142,6 +142,7 @@ ul.parts + form, .warning + form { margin-top: 1rem; }
 .route .busy .dot { background: none; border-color: var(--busy); } .route li.busy::before { border-top: 2px dashed var(--busy); }
 .route .bad .dot { background: none; border-color: var(--bad); } .route li.bad::before { border-top: 2px dashed var(--bad); }
 .route .bad .state { color: var(--bad); font-weight: 600; } .route .busy .state { color: var(--busy); }
+.way h2 { margin-bottom: 0; }
 .headline { margin: 2rem 0 1.5rem; text-align: center; }
 .headline h1 { margin: .25rem 0; }
 .headline p { margin: 0; color: var(--muted); }

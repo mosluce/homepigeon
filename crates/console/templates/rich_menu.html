@@ -4,7 +4,7 @@
 {% block nav %}{% call macros::nav("settings") %}{% endcall %}{% endblock %}
 {% block content %}
 {% let row = false %}
-<h1>圖文選單</h1>
+<h1>「{{ name }}」的圖文選單</h1>
 {% call macros::flash(flash) %}{% endcall %}
 <p>在官方帳號的聊天室下方顯示三個按鈕，效果和打字的指令相同。打字的指令仍然可以使用。</p>
 <ul>
@@ -14,5 +14,5 @@
 </ul>
 <p class="muted">開啟這個官方帳號聊天室的人都看得到圖文選單，但只有配對的帳號按了才有作用。LINE 電腦版不會顯示。其他服務為個別使用者設定的選單會優先顯示，homepigeon 不會變更它們。</p>
 <div class="card">{% include "menu_state.html" %}</div>
-<p><a href="settings#rich-menu">回到設定</a></p>
+<p><a href="{{ back }}">回到設定</a></p>
 {% endblock %}

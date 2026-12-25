@@ -7,21 +7,21 @@
 {% call macros::flash(flash) %}{% endcall %}
 {% if folders.instead %}<p class="flash bad" role="status">找不到指定的資料夾，改為顯示最接近的位置。</p>{% endif %}
 <p>目前位置：<code>{{ folders.path }}</code></p>
-<form method="post" action="working-dir"><input type="hidden" name="path" value="{{ folders.path }}">
+<form method="post" action="working-dir">{% call macros::target(target) %}{% endcall %}<input type="hidden" name="path" value="{{ folders.path }}">
 <div class="row"><button>使用這個資料夾</button>
-{% if let Some(parent) = folders.parent %}<a href="folders?path={{ parent|urlencode }}{% if with_hidden %}&amp;hidden=1{% endif %}">↑ 上一層</a>{% endif %}
-{% if let Some(home) = folders.home %}<a href="folders?path={{ home|urlencode }}">家目錄</a>{% endif %}
-{% for drive in folders.drives %}<a href="folders?path={{ drive|urlencode }}">{{ drive }}</a>{% endfor %}
+{% if let Some(parent) = folders.parent %}<a href="folders?path={{ parent|urlencode }}{{ target.query() }}{% if with_hidden %}&amp;hidden=1{% endif %}">↑ 上一層</a>{% endif %}
+{% if let Some(home) = folders.home %}<a href="folders?path={{ home|urlencode }}{{ target.query() }}">家目錄</a>{% endif %}
+{% for drive in folders.drives %}<a href="folders?path={{ drive|urlencode }}{{ target.query() }}">{{ drive }}</a>{% endfor %}
 </div></form>
 {% if let Some(problem) = folders.problem %}<p class="flash bad" role="status">{{ problem }}</p>
 {% else if folders.inside.is_empty() %}<p class="muted">裡面沒有其他資料夾。</p>
 {% else %}<ul class="folders">{% for folder in folders.inside %}
-<li><a href="folders?path={{ folder.path|urlencode }}{% if with_hidden %}&amp;hidden=1{% endif %}">{{ folder.name }}</a></li>{% endfor %}
+<li><a href="folders?path={{ folder.path|urlencode }}{{ target.query() }}{% if with_hidden %}&amp;hidden=1{% endif %}">{{ folder.name }}</a></li>{% endfor %}
 </ul>{% endif %}
 {% if folders.more %}<p class="muted">資料夾太多，只列出前 {{ folders.inside.len() }} 個。其他的請到設定直接輸入路徑。</p>{% endif %}
-{% if folders.hidden > 0 %}<p class="muted"><a href="folders?path={{ folders.path|urlencode }}&amp;hidden=1">顯示 {{ folders.hidden }} 個隱藏的資料夾</a></p>{% endif %}
-<form method="post" action="new-folder"><input type="hidden" name="parent" value="{{ folders.path }}">
-<label>在這裡建立新資料夾<input type="text" name="name" required autocomplete="off" value="{{ flash.input }}"></label>
+{% if folders.hidden > 0 %}<p class="muted"><a href="folders?path={{ folders.path|urlencode }}{{ target.query() }}&amp;hidden=1">顯示 {{ folders.hidden }} 個隱藏的資料夾</a></p>{% endif %}
+<form method="post" action="new-folder">{% call macros::target(target) %}{% endcall %}<input type="hidden" name="parent" value="{{ folders.path }}">
+<label>在這裡建立新資料夾<input type="text" name="folder" required autocomplete="off" value="{{ flash.input }}"></label>
 <button class="plain">建立</button></form>
-<p><a href="./">取消</a></p>
+<p><a href="{{ target.back() }}">取消</a></p>
 {% endblock %}

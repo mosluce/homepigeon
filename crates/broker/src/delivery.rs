@@ -7,26 +7,19 @@
 use std::{
     cmp::min,
     collections::HashMap,
-    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use homepigeon_core::{
     agent::ApprovalId,
-    channel::{Button, Channel, ChatId, InboundBody, Outbound, ReplyHandle, SendError},
+    channel::{Button, ChatId, InboundBody, Outbound, ReplyHandle, SendError, SenderId},
     sensitive::Sensitive,
 };
-use homepigeon_store::{Claimed, Delivery, Owner, PendingApproval, StoreError, StoredEvent};
+use homepigeon_store::{Claimed, Delivery, Note, PendingApproval, StoreError, StoredEvent};
 use tokio::{sync::mpsc, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 use crate::{Broker, RETRY, approval, text};
-
-/// The setting that allows messages that can cost quota; see [`Push`].
-pub const PUSH: &str = "push";
-/// Set to a time in Unix seconds when the quota was found to be used up, and
-/// emptied when a push works again.
-pub const PUSH_QUOTA_EXHAUSTED: &str = "push_quota_exhausted";
 
 const SHOW: &str = "show";
 /// The "working" indicator is not worth waiting longer for.
@@ -34,6 +27,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(3);
 /// For the last messages when shutting down.
 const LAST_CALL: Duration = Duration::from_secs(5);
 
+/// Whether messages may cost quota; see [`Note::Push`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Push {
     #[default]
@@ -63,7 +57,7 @@ impl Push {
 
 /// One free reply.
 pub struct Ticket {
-    owner: Owner,
+    owner: SenderId,
     chat: ChatId,
     handle: ReplyHandle,
     /// When to stop holding it back.
@@ -114,10 +108,7 @@ impl Broker {
             answer_first,
             arrived: Instant::now(),
             handle: event.reply.take()?,
-            owner: Owner {
-                channel: event.channel.clone(),
-                sender: event.sender.clone(),
-            },
+            owner: event.sender.clone(),
             chat: event.chat.clone(),
             due: Instant::now() + self.limits.reply.saturating_sub(age),
             shown_busy: false,
@@ -197,34 +188,22 @@ impl Broker {
         let Some(first) = tickets.first() else {
             return self.push_result(pushed, done).await;
         };
-        let (channel_id, chat) = (first.owner.channel.clone(), first.chat.clone());
-        let Some(channel) = self.channel(&channel_id) else {
-            tracing::error!("a message came from a channel that is not set up");
-            tickets.remove(0);
-            return Ok(true);
-        };
+        let chat = first.chat.clone();
 
         // In this order, a run that ends in between is seen as unfinished, and
         // its result is found. The other way round both would be missed.
         let (unfinished, next) = self
-            .db(move |store| {
-                let unfinished = store.workload()?.unfinished;
-                Ok((unfinished, store.claim_next(&channel_id, &chat)?))
+            .in_channel(move |store, channel| {
+                let unfinished = store.workload(channel)?.unfinished;
+                Ok((unfinished, store.claim_next(channel, &chat)?))
             })
             .await?;
         if let Some(message) = next {
             let ticket = tickets.remove(0);
             // With another handle at hand the owner need not tap for more.
             let only_handle = tickets.is_empty();
-            self.send(
-                &channel,
-                message,
-                Some(ticket),
-                only_handle,
-                unfinished,
-                done,
-            )
-            .await;
+            self.send(message, Some(ticket), only_handle, unfinished, done)
+                .await;
             // The message ended the indicator.
             tickets.iter_mut().for_each(|t| t.shown_busy = false);
             return Ok(true);
@@ -243,7 +222,7 @@ impl Broker {
                     text: Sensitive::new(text::WORKING.into()),
                     buttons: vec![show_button(text::SHOW_RESULT, unfinished)],
                 };
-                if let Err(error) = channel.reply(ticket.handle, &message).await {
+                if let Err(error) = self.channel.reply(ticket.handle, &message).await {
                     tracing::warn!(%error, "the owner could not be told to wait");
                 }
             }
@@ -255,7 +234,7 @@ impl Broker {
             && tickets.iter().any(|ticket| !ticket.shown_busy)
         {
             tickets.iter_mut().for_each(|t| t.shown_busy = true);
-            let busy = channel.show_busy(&tickets[0].chat);
+            let busy = self.channel.show_busy(&tickets[0].chat);
             if !matches!(tokio::time::timeout(BUSY_TIMEOUT, busy).await, Ok(Ok(()))) {
                 tracing::debug!("the working indicator could not be shown");
             }
@@ -270,7 +249,12 @@ impl Broker {
     async fn show_request(&self, progress: &mut Progress) -> Result<bool, StoreError> {
         let Progress { tickets, shown, .. } = progress;
         let (pending, push) = self
-            .db(|store| Ok((store.pending_approvals()?, store.setting(PUSH)?)))
+            .in_channel(|store, channel| {
+                Ok((
+                    store.pending_approvals(channel)?,
+                    store.note(channel, Note::Push)?,
+                ))
+            })
             .await?;
         shown.retain(|id, _| pending.iter().any(|p| p.request.id == *id));
         let now = Instant::now();
@@ -295,17 +279,12 @@ impl Broker {
                 None => return Ok(false),
             },
         };
-        let Some(channel) = self.channel(&request.channel) else {
-            // It times out, unless it is decided in the console.
-            shown.insert(request.request.id.clone(), now);
-            return Ok(true);
-        };
-        let message = approval::message(&request.request);
+        let message = approval::message(&request.request, request.number, request.agent.as_deref());
         let is_push = ticket.is_none();
         let result = match ticket {
-            Some(ticket) => channel.reply(ticket.handle, &message).await,
+            Some(ticket) => self.channel.reply(ticket.handle, &message).await,
             None => {
-                let result = channel.push(&request.chat, &message).await;
+                let result = self.channel.push(&request.chat, &message).await;
                 self.note_quota(&result).await;
                 result
             }
@@ -329,10 +308,11 @@ impl Broker {
     ) -> Result<bool, StoreError> {
         let after = *pushed;
         let (unfinished, next) = self
-            .db(move |store| {
-                let unfinished = store.workload()?.unfinished;
-                let next = match Push::from_setting(store.setting(PUSH)?.as_deref()) {
-                    Push::ApprovalsAndResults => store.claim_result(after)?,
+            .in_channel(move |store, channel| {
+                let unfinished = store.workload(channel)?.unfinished;
+                let push = store.note(channel, Note::Push)?;
+                let next = match Push::from_setting(push.as_deref()) {
+                    Push::ApprovalsAndResults => store.claim_result(channel, after)?,
                     Push::Off | Push::Approvals => None,
                 };
                 Ok((unfinished, next))
@@ -343,13 +323,7 @@ impl Broker {
         };
         // Tried once only. After a failure it waits for the owner like others.
         *pushed = message.id;
-        match self.channel(&message.channel) {
-            Some(channel) => {
-                self.send(&channel, message, None, true, unfinished, done)
-                    .await
-            }
-            None => self.settle(&message, Delivery::NotSent, done).await,
-        }
+        self.send(message, None, true, unfinished, done).await;
         Ok(true)
     }
 
@@ -357,14 +331,13 @@ impl Broker {
     /// push otherwise, and records the outcome.
     async fn send(
         &self,
-        channel: &Arc<dyn Channel>,
         message: Claimed,
         ticket: Option<Ticket>,
         only_handle: bool,
         unfinished: Option<i64>,
         done: &CancellationToken,
     ) {
-        let mut pages = channel.paginate(message.body.expose());
+        let mut pages = self.channel.paginate(message.body.expose());
         if pages.is_empty() {
             // Nothing is left of it as plain text.
             pages.push(text::NO_REPLY.into());
@@ -389,8 +362,8 @@ impl Broker {
         };
         let push = ticket.is_none();
         let result = match ticket {
-            Some(ticket) => channel.reply(ticket.handle, &outbound).await,
-            None => channel.push(&message.chat, &outbound).await,
+            Some(ticket) => self.channel.reply(ticket.handle, &outbound).await,
+            None => self.channel.push(&message.chat, &outbound).await,
         };
 
         if push {
@@ -438,15 +411,13 @@ impl Broker {
             Err(_) => return,
         };
         let saved = self
-            .db(move |store| store.set_setting(PUSH_QUOTA_EXHAUSTED, &value))
+            .in_channel(move |store, channel| {
+                store.set_note(channel, Note::PushQuotaExhausted, &value)
+            })
             .await;
         if let Err(error) = saved {
             tracing::warn!(%error, "the state of the quota could not be saved");
         }
-    }
-
-    fn channel(&self, id: &homepigeon_core::channel::ChannelId) -> Option<Arc<dyn Channel>> {
-        self.channels.iter().find(|c| c.id() == id).cloned()
     }
 }
 

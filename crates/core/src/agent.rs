@@ -114,9 +114,9 @@ pub trait Agent: Send + Sync {
     async fn sign_in(&self, _cancel: CancellationToken) -> Result<(), AgentError> {
         Err(AgentError::NotSignedIn)
     }
+}
 
-    /// Whether the conversation can belong to this agent.
-    async fn knows(&self, _session: &SessionId) -> bool {
-        true
-    }
+/// The agent programs there are, by the name of their kind.
+pub trait Platforms: Send + Sync {
+    fn get(&self, kind: &str) -> Option<Arc<dyn Agent>>;
 }

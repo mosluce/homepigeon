@@ -1,18 +1,19 @@
-<p>只有配對的 LINE 帳號能使用這台電腦上的 agent，其他人的訊息會被忽略。</p>
+<p>只有配對的 LINE 帳號能使用「{{ a.line.account.name }}」，其他人的訊息會被忽略。</p>
+<p><strong>只能配對你自己的 LINE 帳號。</strong>讓其他人配對，等於讓對方操作這台電腦，並使用你的 agent 訂閱。</p>
 <div id="pairing-live" data-live>
-{% if f.o.paired %}<p>目前已配對一個 LINE 帳號。</p>{% endif %}
-{% if !f.pairing_code().is_empty() %}
-<p>{% if let Some(account) = f.o.account.as_ref() %}把這組配對碼傳給官方帳號「{{ account.name }}」（還沒加好友的話，在 LINE 搜尋 {{ account.basic_id }}）：{% else %}把這組配對碼傳給官方帳號：{% endif %}</p>
-<p class="code">{{ f.pairing_code() }}</p>
-<p class="muted">約 {{ f.pairing_minutes() }} 分鐘後失效，只能使用一次。不要給其他人。</p>
-<form method="post" action="pairing"><input type="hidden" name="action" value="cancel"><button class="plain">取消</button></form>
-{% else if !f.pairing_note().is_empty() %}<p><strong>{{ f.pairing_note() }}</strong></p>{% endif %}
+{% if a.line.paired %}<p>目前已配對一個 LINE 帳號。</p>{% endif %}
+{% if !a.pairing_code().is_empty() %}
+<p>把這組配對碼傳給官方帳號「{{ a.line.account.name }}」（還沒加好友的話，在 LINE 搜尋 {{ a.line.account.basic_id }}），傳給其他官方帳號無效：</p>
+<p class="code">{{ a.pairing_code() }}</p>
+<p class="muted">約 {{ a.pairing_minutes() }} 分鐘後失效，只能使用一次。不要給其他人。</p>
+<form method="post" action="pairing"><input type="hidden" name="account" value="{{ a.line.id() }}"><input type="hidden" name="action" value="cancel"><button class="plain">取消</button></form>
+{% else if !a.pairing_note().is_empty() %}<p><strong>{{ a.pairing_note() }}</strong></p>{% endif %}
 </div>
-<form method="post" action="pairing"><input type="hidden" name="action" value="start">
-{% if f.o.paired %}<label class="check"><input type="checkbox" name="confirmed" value="yes" required>更換帳號：新帳號配對成功後，目前的帳號會立即失去權限，未完成的工作會被取消</label>{% endif %}
-<button{% if f.o.paired %} class="plain"{% endif %}>產生{% if !f.pairing_code().is_empty() %}新的{% endif %}配對碼</button></form>
-{% if f.o.paired %}
-<form method="post" action="unpair">
+<form method="post" action="pairing"><input type="hidden" name="account" value="{{ a.line.id() }}"><input type="hidden" name="action" value="start">
+{% if a.line.paired %}<label class="check"><input type="checkbox" name="confirmed" value="yes" required>更換帳號：新帳號配對成功後，目前的帳號會立即失去權限，未完成的工作會被取消</label>{% endif %}
+<button{% if a.line.paired %} class="plain"{% endif %}>產生{% if !a.pairing_code().is_empty() %}新的{% endif %}配對碼</button></form>
+{% if a.line.paired %}
+<form method="post" action="unpair"><input type="hidden" name="account" value="{{ a.line.id() }}">
 <label class="check"><input type="checkbox" name="confirmed" value="yes" required>解除配對：停止執行中的工作，並拒絕所有人的訊息</label>
 <button class="danger">解除配對</button></form>
 {% endif %}

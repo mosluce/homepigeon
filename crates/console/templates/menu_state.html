@@ -2,20 +2,20 @@
 {% if let Some(menu) = menu %}
 {% let ours = matches!(menu.shown, Shown::Ours { .. }) %}
 <div class="line"><span class="what"><strong id="rich-menu-name">圖文選單</strong><small>在 LINE 聊天室下方顯示新對話、停止與狀態按鈕</small></span>
-{% if ours %}<form method="post" action="rich-menu">{% if row %}<input type="hidden" name="from" value="settings">{% endif %}<button class="switch" role="switch" aria-checked="true" aria-labelledby="rich-menu-name" name="action" value="remove"></button></form>
+{% if ours %}<form method="post" action="rich-menu"><input type="hidden" name="account" value="{{ id }}">{% if row %}<input type="hidden" name="from" value="settings">{% endif %}<button class="switch" role="switch" aria-checked="true" aria-labelledby="rich-menu-name" name="action" value="remove"></button></form>
 {% else if row %}<button class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="rich-menu-name" aria-controls="rich-menu-consent" data-reveal="rich-menu-consent"></button>
 {% else %}<span class="muted">未啟用</span>{% endif %}</div>
 {% match menu.shown %}
 {% when Shown::Ours { outdated } %}
-{% if *outdated %}<form class="row" method="post" action="rich-menu">{% if row %}<input type="hidden" name="from" value="settings">{% endif %}<span>正在使用舊版的圖文選單。</span><button name="action" value="install">更新</button></form>
+{% if *outdated %}<form class="row" method="post" action="rich-menu"><input type="hidden" name="account" value="{{ id }}">{% if row %}<input type="hidden" name="from" value="settings">{% endif %}<span>正在使用舊版的圖文選單。</span><button name="action" value="install">更新</button></form>
 {% else if !row %}<p>正在使用 homepigeon 的圖文選單。</p>{% endif %}
-<p class="muted">如果在手機上看不到，請重新開啟聊天室。改用另一個官方帳號或移除 homepigeon 之前，請先關閉，否則選單會留在原本的帳號。</p>
+<p class="muted">如果在手機上看不到，請重新開啟聊天室。移除這個官方帳號或 homepigeon 之前，請先關閉，否則選單會留在官方帳號上。</p>
 {% when _ %}
 <div class="warning" id="rich-menu-consent" tabindex="-1"{% if row %} hidden{% endif %}>
 {% match menu.shown %}
-{% when Shown::Foreign { id, name } %}
+{% when Shown::Foreign { id: other, name } %}
 <p><strong>官方帳號正在使用其他服務建立的圖文選單{% if !name.is_empty() %}「{{ name }}」{% endif %}</strong></p>
-<p class="muted"><code>{{ id }}</code></p>
+<p class="muted"><code>{{ other }}</code></p>
 <p>啟用後，所有人看到的會改成 homepigeon 的圖文選單。原本的不會被刪除，關閉後會換回來。</p>
 {% when Shown::OtherTool %}
 <p><strong>官方帳號正在使用其他工具建立的圖文選單</strong>，例如 LINE Official Account Manager。LINE 沒有提供它的名稱。</p>
@@ -24,16 +24,16 @@
 <p><strong>查不到使用中的圖文選單。請先確認沒有用 LINE Official Account Manager 建立圖文選單</strong>，LINE 不讓 homepigeon 查詢那裡的選單。</p>
 <p>如果有，啟用後所有人看到的會改成 homepigeon 的圖文選單；原本的不會被刪除，依 LINE 的顯示順序，關閉後會再出現。</p>
 {% endmatch %}
-<form class="row" method="post" action="rich-menu">{% if row %}<input type="hidden" name="from" value="settings">{% endif %}
+<form class="row" method="post" action="rich-menu"><input type="hidden" name="account" value="{{ id }}">{% if row %}<input type="hidden" name="from" value="settings">{% endif %}
 {% if let Some(foreign) = menu.shown.foreign() %}<input type="hidden" name="replace" value="{{ foreign }}"><input type="hidden" name="confirmed" value="yes">
 <button name="action" value="install">改用 homepigeon 的圖文選單</button>
 {% else %}<button name="action" value="install">啟用圖文選單</button>{% endif %}
 {% if row %}<button class="plain" type="button" data-conceal="rich-menu-consent">取消</button>{% endif %}</form>
 </div>
-{% if menu.created %}<form class="row" method="post" action="rich-menu">{% if row %}<input type="hidden" name="from" value="settings">{% endif %}<span class="muted">官方帳號裡還留著沒有使用的 homepigeon 圖文選單。</span><button class="plain" name="action" value="remove">移除</button></form>{% endif %}
+{% if menu.created %}<form class="row" method="post" action="rich-menu"><input type="hidden" name="account" value="{{ id }}">{% if row %}<input type="hidden" name="from" value="settings">{% endif %}<span class="muted">官方帳號裡還留著沒有使用的 homepigeon 圖文選單。</span><button class="plain" name="action" value="remove">移除</button></form>{% endif %}
 {% endmatch %}
 {% else %}
 <div class="line"><span class="what"><strong>圖文選單</strong><small><span class="bad">無法取得狀態：{{ problem }}</span></small></span>
-{% if row %}<button class="plain" type="button" data-again>再試一次</button>{% else %}<a class="button plain" href="rich-menu">再試一次</a>{% endif %}</div>
+{% if row %}<button class="plain" type="button" data-again>再試一次</button>{% else %}<a class="button plain" href="rich-menu?id={{ id|urlencode }}">再試一次</a>{% endif %}</div>
 <p class="muted">這不影響收發訊息。</p>
 {% endif %}

@@ -1,5 +1,7 @@
 use std::{fs, path::Path};
 
+use homepigeon_core::channel::ChannelId;
+
 use super::*;
 
 const V1: &[&str] = &["CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;"];
@@ -19,6 +21,26 @@ fn count(store: &Store, table: &str) -> i64 {
         .connection()
         .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
         .unwrap()
+}
+
+pub fn line() -> ChannelId {
+    ChannelId::new("line")
+}
+
+/// Links an official account, whose agent has the same name.
+pub fn link(store: &Store, id: &str) -> i64 {
+    let Saved::Done(agent) = store.add_agent(id, "claude", Path::new("/work")).unwrap() else {
+        panic!("the name is taken");
+    };
+    let account = LineAccount {
+        channel: ChannelId::new(id),
+        ..LineAccount::new(format!("U-{id}"), "@id".into(), format!("name of {id}"))
+    };
+    assert_eq!(
+        store.add_line_account(&account, agent).unwrap(),
+        Linked::Done
+    );
+    agent
 }
 
 /// Every file in the directory with its contents.
@@ -179,9 +201,13 @@ fn an_interrupted_first_start_recovers() {
 fn the_schema_rejects_impossible_states() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
+    link(&store, "line");
     add_run(&store, 1, "running", 0, "secret");
     let rejected = [
-        "INSERT INTO owner VALUES (2, 'line', 'u', 0)",
+        "INSERT INTO owner VALUES ('unknown', 'u', 0)",
+        "INSERT INTO owner VALUES ('line', 'u', 0); INSERT INTO owner VALUES ('line', 'v', 0)",
+        "INSERT INTO line_accounts (channel_id, bot_user_id, basic_id, name, created_at)
+         VALUES ('other', 'U-line', '', '', 0)",
         "INSERT INTO events (channel_id, event_id, sender_id, chat_id, kind, occurred_at, received_at)
          VALUES ('line', 'e1', 'u', 'u', 'text', 0, 0)",
         "INSERT INTO events (id, channel_id, event_id, sender_id, chat_id, kind, occurred_at, received_at)
@@ -211,7 +237,8 @@ fn add_run(store: &Store, n: i64, state: &str, at: i64, text: &str) {
         store,
         &format!(
             "INSERT INTO events VALUES ({n}, 'line', 'e{n}', 'u', 'u', 'text', '{text}', 'tok', {at}, {at}, {at});
-             INSERT INTO runs VALUES ({n}, {n}, 'line', 'u', '{state}', 's', NULL, {at}, {at}, {finished});
+             INSERT INTO runs (id, event_id, channel_id, chat_id, state, session_id, error,
+                               created_at, started_at, finished_at) VALUES ({n}, {n}, 'line', 'u', '{state}', 's', NULL, {at}, {at}, {finished});
              INSERT INTO outbox VALUES ({n}, {n}, 'line', 'u', '{text}', 'delivered', 0, 0, {at}, {at});
              INSERT INTO approvals VALUES ('a{n}', {n}, 'Bash', '{text}', 'allowed', {at}, {at});"
         ),
@@ -278,7 +305,7 @@ fn the_console_sees_runs_with_everything_that_belongs_to_them() {
     };
     assert_eq!(ids(None, 2), [3, 2]);
     assert_eq!(ids(Some(2), 2), [1]);
-    assert_eq!(store.running_run().unwrap().unwrap().id, 3);
+    assert_eq!(store.running_runs().unwrap()[0].id, 3);
 
     let RunDetails {
         run,
@@ -367,7 +394,7 @@ mod inbox {
     }
 
     fn next_id(store: &Store) -> Option<String> {
-        let event = store.next_event().unwrap()?;
+        let event = store.next_event(&line()).unwrap()?;
         Some(event.event_id.as_str().to_string())
     }
 
@@ -380,7 +407,7 @@ mod inbox {
         // Stopped after storing: the event is still there, with its content.
         assert_eq!(record(&reopen(), vec![fresh("a"), fresh("b")]), 2);
         let store = reopen();
-        let first = store.next_event().unwrap().unwrap();
+        let first = store.next_event(&line()).unwrap().unwrap();
         assert_eq!(first.event_id.as_str(), "a");
         assert_eq!(first.reply, Some(ReplyHandle::new("token")));
         assert_eq!(
@@ -407,7 +434,7 @@ mod inbox {
         assert_eq!(next_id(&store).as_deref(), Some("b"));
 
         for expected in ["b", "c"] {
-            let event = store.next_event().unwrap().unwrap();
+            let event = store.next_event(&line()).unwrap().unwrap();
             assert_eq!(event.event_id.as_str(), expected);
             store.finish_event(event.id).unwrap();
         }
@@ -431,12 +458,12 @@ mod inbox {
                 event("recent", minutes(9)),
             ],
         );
-        let queued = store.next_event().unwrap().unwrap();
+        let queued = store.next_event(&line()).unwrap().unwrap();
         store.queue_run(queued.id, 10, "").unwrap();
 
         let expire = || {
             store
-                .expire_waiting(SystemTime::now(), MAX_AGE, "not run")
+                .expire_waiting(&line(), SystemTime::now(), MAX_AGE, "not run")
                 .unwrap()
         };
         assert_eq!(expire(), 2);
@@ -456,7 +483,7 @@ mod inbox {
     fn queue(store: &Store, ids: &[&str]) -> Vec<Queueing> {
         let queue_one = |id: &&str| {
             record(store, vec![event(id, Duration::ZERO)]);
-            let event = store.next_event().unwrap().unwrap();
+            let event = store.next_event(&line()).unwrap().unwrap();
             let outcome = store.queue_run(event.id, 2, "wait").unwrap();
             store.finish_event(event.id).unwrap();
             outcome
@@ -470,7 +497,7 @@ mod inbox {
         let store = Store::open(dir.path()).unwrap();
         queue(&store, &["a"]);
         assert_eq!(count(&store, "outbox"), 0);
-        assert!(store.start_next_run().unwrap().is_some());
+        assert!(store.start_next_run(&line()).unwrap().is_some());
 
         // The running one does not take a place.
         let outcomes = queue(&store, &["b", "c", "d"]);
@@ -479,7 +506,7 @@ mod inbox {
             [Queueing::Queued(_), Queueing::Queued(_), Queueing::Full]
         ));
         assert_eq!(count(&store, "outbox WHERE body = 'wait'"), 2);
-        assert_eq!(store.workload().unwrap().queued, 2);
+        assert_eq!(store.workload(&line()).unwrap().queued, 2);
         assert_eq!(count(&store, "runs"), 3);
     }
 
@@ -488,7 +515,7 @@ mod inbox {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         queue(&store, &["a", "b"]);
-        let run = store.start_next_run().unwrap().unwrap();
+        let run = store.start_next_run(&line()).unwrap().unwrap();
         assert_eq!(run.prompt.expose(), "text of a");
         assert!(run.session.is_none());
         let session = SavedSession {
@@ -513,7 +540,7 @@ mod inbox {
         };
         store.set_run_session(run.id, &other, &[]).unwrap();
 
-        let next = store.start_next_run().unwrap().unwrap();
+        let next = store.start_next_run(&line()).unwrap().unwrap();
         assert_eq!(next.session, Some(session));
         assert_eq!(count(&store, "outbox WHERE body = 'again'"), 0);
         store.clear_session(&next.channel, &next.chat).unwrap();
@@ -525,23 +552,23 @@ mod inbox {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         queue(&store, &["a"]);
-        let run = store.start_next_run().unwrap().unwrap().id;
+        let run = store.start_next_run(&line()).unwrap().unwrap().id;
         sql(
             &store,
             &format!(
                 "INSERT INTO approvals (id, run_id, tool, created_at) VALUES ('x', {run}, 'Bash', 0)"
             ),
         );
-        assert_eq!(store.workload().unwrap().approvals, 1);
+        assert_eq!(store.workload(&line()).unwrap().approvals, 1);
         drop(store);
 
         let store = Store::open(dir.path()).unwrap();
-        assert_eq!(store.interrupt_running("cut off").unwrap(), 1);
-        assert_eq!(store.interrupt_running("cut off").unwrap(), 0);
-        assert!(store.start_next_run().unwrap().is_none());
+        assert_eq!(store.interrupt_running(&line(), "cut off").unwrap(), 1);
+        assert_eq!(store.interrupt_running(&line(), "cut off").unwrap(), 0);
+        assert!(store.start_next_run(&line()).unwrap().is_none());
         assert_eq!(count(&store, "runs WHERE state = 'interrupted'"), 1);
         assert_eq!(count(&store, "outbox WHERE body = 'cut off'"), 1);
-        assert_eq!(store.workload().unwrap().approvals, 0);
+        assert_eq!(store.workload(&line()).unwrap().approvals, 0);
     }
 
     fn request(id: &str) -> ApprovalRequest {
@@ -557,28 +584,48 @@ mod inbox {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         queue(&store, &["a"]);
-        let run = store.start_next_run().unwrap().unwrap().id;
+        let run = store.start_next_run(&line()).unwrap().unwrap().id;
         let id = |id: &str| ApprovalId::new(id);
         for name in ["1", "2", "3"] {
             assert!(store.add_approval(run, &request(name)).unwrap());
         }
         assert!(store.add_approval(run, &request("1")).is_err());
-        assert_eq!(store.pending_approvals().unwrap().len(), 3);
+        assert_eq!(store.pending_approvals(&line()).unwrap().len(), 3);
         assert_eq!(store.approval_decision(&id("1")).unwrap(), None);
 
         // The first decision stands.
-        assert!(store.decide_approval(&id("1"), Decision::Deny).unwrap());
-        assert!(!store.decide_approval(&id("1"), Decision::Allow).unwrap());
         assert!(
-            !store
-                .decide_approval(&id("unknown"), Decision::Allow)
+            store
+                .decide_approval(&line(), &id("1"), Decision::Deny)
                 .unwrap()
         );
-        assert!(store.decide_approval(&id("2"), Decision::TimedOut).unwrap());
-        assert!(!store.decide_approval(&id("2"), Decision::Allow).unwrap());
+        assert!(
+            !store
+                .decide_approval(&line(), &id("1"), Decision::Allow)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .decide_approval(&line(), &id("unknown"), Decision::Allow)
+                .unwrap()
+        );
+        assert!(
+            store
+                .decide_approval(&line(), &id("2"), Decision::TimedOut)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .decide_approval(&line(), &id("2"), Decision::Allow)
+                .unwrap()
+        );
 
         store.finish_run(run, RunEnd::Failed, "").unwrap();
-        assert!(!store.decide_approval(&id("3"), Decision::Allow).unwrap());
+        assert!(
+            !store
+                .decide_approval(&line(), &id("3"), Decision::Allow)
+                .unwrap()
+        );
         assert!(!store.add_approval(run, &request("4")).unwrap());
         for (name, decision) in [
             ("1", Decision::Deny),
@@ -594,12 +641,12 @@ mod inbox {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         queue(&store, &["a"]);
-        let run = store.start_next_run().unwrap().unwrap().id;
+        let run = store.start_next_run(&line()).unwrap().unwrap().id;
         store.add_approval(run, &request("1")).unwrap();
         let mut other = event("tap", Duration::ZERO);
         other.chat = ChatId::new("elsewhere");
         record(&store, vec![other]);
-        let tap = store.next_event().unwrap().unwrap().id;
+        let tap = store.next_event(&line()).unwrap().unwrap().id;
         let id = ApprovalId::new("1");
         store
             .tap_approval(tap, &id, Decision::Allow, "gone")

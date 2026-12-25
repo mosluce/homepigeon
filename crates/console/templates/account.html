@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% import "macros.html" as macros %}
+{% block title %}官方帳號{% endblock %}
+{% block nav %}{% call macros::nav("settings") %}{% endcall %}{% endblock %}
+{% block content %}
+{% if let Some(a) = f.account() %}
+<h1>{{ a.line.account.name }}</h1>
+{% if f.flash.item.is_empty() %}{% call macros::flash(f.flash) %}{% endcall %}{% endif %}
+<p class="muted">LINE 官方帳號 {{ a.line.account.basic_id }}</p>
+<div class="items card">
+{% include "account_items.html" %}</div>
+<p><a href="settings#accounts">回到設定</a></p>
+{% endif %}
+{% endblock %}

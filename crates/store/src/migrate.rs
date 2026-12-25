@@ -11,7 +11,11 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use crate::{Result, StoreError, unix_millis};
 
 /// Entry `n` upgrades format `n` to `n + 1`. Never edit a released entry.
-pub const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_initial.sql")];
+pub const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_initial.sql"),
+    include_str!("../migrations/0002_agents.sql"),
+    include_str!("../migrations/0003_line_accounts.sql"),
+];
 
 /// Marks the file as ours, so another program's database is never upgraded.
 const APPLICATION_ID: i64 = 0x484f_5049; // "HOPI"

@@ -8,17 +8,20 @@
 </form>
 </div>
 {% endif %}
-{% if f.o.account.is_some() %}<p>改用另一個官方帳號時，會解除目前的配對。</p>{% endif %}
-<details{% if f.o.account.is_none() %} open{% endif %}><summary>這兩個值在哪裡？</summary>
+{% if f.account.is_some() %}<p>只能更新同一個官方帳號的憑證，配對與對話會保留。要使用另一個官方帳號，請<a href="add-account">新增官方帳號</a>。</p>{% endif %}
+<details{% if f.account.is_none() %} open{% endif %}><summary>這兩個值在哪裡？</summary>
 <ol>
 <li>在 <a href="https://developers.line.biz/console/" target="_blank" rel="noreferrer">LINE Developers Console</a> 開啟官方帳號的 Messaging API channel。</li>
 <li>從 Basic settings 分頁複製 Channel secret。</li>
 <li>從 Messaging API 分頁最下方發行並複製 Channel access token（long-lived）。</li>
 </ol></details>
 <form method="post" action="line" autocomplete="off">
-<label>Channel secret<input type="password" name="channel_secret" required autocomplete="off"{% if f.o.account.is_some() %} placeholder="••••••••（已儲存）"{% endif %}{% call macros::invalid(f.flash, "channel_secret") %}{% endcall %}></label>
+{% if let Some(id) = f.account.as_ref() %}<input type="hidden" name="account" value="{{ id.as_str() }}">
+{% else if f.choices.len() > 1 %}<p>由哪一個 agent 回覆</p>
+{% include "forms/choices.html" %}{% endif %}
+<label>Channel secret<input type="password" name="channel_secret" required autocomplete="off"{% if f.account.is_some() %} placeholder="••••••••（已儲存）"{% endif %}{% call macros::invalid(f.flash, "channel_secret") %}{% endcall %}></label>
 {% call macros::wrong(f.flash, "channel_secret") %}{% endcall %}
-<label>Channel access token<input type="password" name="access_token" required autocomplete="off"{% if f.o.account.is_some() %} placeholder="••••••••（已儲存）"{% endif %}{% call macros::invalid(f.flash, "access_token") %}{% endcall %}></label>
+<label>Channel access token<input type="password" name="access_token" required autocomplete="off"{% if f.account.is_some() %} placeholder="••••••••（已儲存）"{% endif %}{% call macros::invalid(f.flash, "access_token") %}{% endcall %}></label>
 {% call macros::wrong(f.flash, "access_token") %}{% endcall %}
 <button>驗證並儲存</button>
 </form>

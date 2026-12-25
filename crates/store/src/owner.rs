@@ -13,7 +13,9 @@ use homepigeon_core::{
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tokio::sync::{Notify, watch};
 
-use crate::{Result, Store, StoreError, events, unix_millis};
+use crate::{
+    Result, Store, StoreError, approvals::void_pending, events, line_accounts, unix_millis,
+};
 
 /// Takes the place of the pairing code in the inbox. Handling it needs no
 /// agent run, but its reply handle can deliver the confirmation.
@@ -25,12 +27,6 @@ const MAX_WRONG_ATTEMPTS: u32 = 10;
 /// characters carry 40 bits.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const CODE_LENGTH: usize = 8;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Owner {
-    pub channel: ChannelId,
-    pub sender: SenderId,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PairingStatus {
@@ -79,27 +75,29 @@ impl Pairing {
     }
 }
 
-/// The only way for events to get into the store. Lets the owner's events
-/// through, handles pairing, and drops everything else without storing it.
+/// The only way for events of one official account to get into the store. Lets
+/// the owner's events through, handles pairing, and drops everything else without storing it.
 #[derive(Clone)]
 pub struct Gatekeeper(Arc<Inner>);
 
 struct Inner {
     store: Arc<Store>,
+    channel: ChannelId,
     /// Kept in memory only, so restarting cancels an unused code. Held while
     /// the owner is read or changed, so that no event slips through between.
     pairing: Mutex<Option<Pairing>>,
-    owner: watch::Sender<Option<Owner>>,
+    owner: watch::Sender<Option<SenderId>>,
     paired_notice: String,
     stored: Notify,
 }
 
 impl Gatekeeper {
     /// `paired_notice` is what a new owner is told.
-    pub fn new(store: Arc<Store>, paired_notice: &str) -> Result<Self> {
-        let owner = read_owner(&store.connection())?;
+    pub fn new(store: Arc<Store>, channel: ChannelId, paired_notice: &str) -> Result<Self> {
+        let owner = read_owner(&store.connection(), &channel)?;
         Ok(Self(Arc::new(Inner {
             store,
+            channel,
             pairing: Mutex::new(None),
             owner: watch::Sender::new(owner),
             paired_notice: paired_notice.to_string(),
@@ -109,7 +107,7 @@ impl Gatekeeper {
 
     /// The current owner, and every change. Whoever runs the agent must stop
     /// it when this changes, because the run belongs to the previous owner.
-    pub fn owner(&self) -> watch::Receiver<Option<Owner>> {
+    pub fn owner(&self) -> watch::Receiver<Option<SenderId>> {
         self.0.owner.subscribe()
     }
 
@@ -137,11 +135,30 @@ impl Gatekeeper {
 
     /// Goes back to refusing everyone, and stops the owner's work.
     pub fn unpair(&self) -> Result<()> {
+        self.leave(|transaction, channel| {
+            retire_owner(transaction, channel)?;
+            transaction.execute(
+                "DELETE FROM owner WHERE channel_id = ?1",
+                [channel.as_str()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Removes the official account and everything that is not history. The
+    /// caller must delete its secrets.
+    pub fn remove_account(&self) -> Result<()> {
+        self.leave(line_accounts::remove)
+    }
+
+    fn leave(
+        &self,
+        change: impl FnOnce(&Connection, &ChannelId) -> rusqlite::Result<()>,
+    ) -> Result<()> {
         let mut pairing = self.pairing();
         let mut connection = self.0.store.connection();
         let transaction = connection.transaction()?;
-        retire_owner(&transaction)?;
-        transaction.execute("DELETE FROM owner", [])?;
+        change(&transaction, &self.0.channel)?;
         transaction.commit()?;
         drop(connection);
         *pairing = None;
@@ -168,7 +185,8 @@ impl Gatekeeper {
         now: SystemTime,
     ) -> Result<Sensitive<String>, StartPairingError> {
         let mut pairing = self.pairing();
-        let owner = read_owner(&self.0.store.connection()).map_err(StoreError::from)?;
+        let owner =
+            read_owner(&self.0.store.connection(), &self.0.channel).map_err(StoreError::from)?;
         if owner.is_some() && !replace_owner {
             return Err(StartPairingError::WouldReplaceOwner);
         }
@@ -191,16 +209,17 @@ impl Gatekeeper {
         let mut pairing = self.pairing();
         let mut connection = self.0.store.connection();
         let transaction = connection.transaction()?;
-        let before = read_owner(&transaction)?;
+        let before = read_owner(&transaction, &self.0.channel)?;
         let mut owner = before.clone();
         let mut open = pairing.clone();
         let (mut stored, mut dropped) = (0, 0);
 
         for mut event in events {
-            let sender = Owner {
-                channel: event.channel.clone(),
-                sender: event.sender.clone(),
-            };
+            if event.channel != self.0.channel {
+                dropped += 1;
+                continue;
+            }
+            let sender = event.sender.clone();
             let attempt = match &event.body {
                 InboundBody::Text(text) => parse_code(text.expose()),
                 _ => None,
@@ -214,11 +233,11 @@ impl Gatekeeper {
                     event.body = InboundBody::Action(Sensitive::new(PAIRED_ACTION.into()));
                     let chat = event.chat.clone();
                     if owner.as_ref() != Some(&sender) {
-                        retire_owner(&transaction)?;
-                        write_owner(&transaction, &sender, now)?;
+                        retire_owner(&transaction, &self.0.channel)?;
+                        write_owner(&transaction, &self.0.channel, &sender, now)?;
                     }
                     if events::insert(&transaction, event)? {
-                        self.confirm(&transaction, &sender, &chat, now)?;
+                        self.confirm(&transaction, &chat, now)?;
                     }
                     owner = Some(sender);
                     open = None;
@@ -250,14 +269,13 @@ impl Gatekeeper {
     fn confirm(
         &self,
         transaction: &Transaction<'_>,
-        owner: &Owner,
         chat: &ChatId,
         now: SystemTime,
     ) -> rusqlite::Result<()> {
         transaction.execute(
             "INSERT INTO outbox (channel_id, chat_id, body, created_at) VALUES (?1, ?2, ?3, ?4)",
             params![
-                owner.channel.as_str(),
+                self.0.channel.as_str(),
                 chat.as_str(),
                 self.0.paired_notice,
                 unix_millis(now)
@@ -307,50 +325,52 @@ fn parse_code(text: &str) -> Option<[u8; CODE_LENGTH]> {
     (length == CODE_LENGTH).then_some(code)
 }
 
-fn read_owner(connection: &Connection) -> rusqlite::Result<Option<Owner>> {
+fn read_owner(connection: &Connection, channel: &ChannelId) -> rusqlite::Result<Option<SenderId>> {
     connection
-        .query_row("SELECT channel_id, sender_id FROM owner", [], |row| {
-            Ok(Owner {
-                channel: ChannelId::new(row.get::<_, String>(0)?),
-                sender: SenderId::new(row.get::<_, String>(1)?),
-            })
-        })
+        .query_row(
+            "SELECT sender_id FROM owner WHERE channel_id = ?1",
+            [channel.as_str()],
+            |row| Ok(SenderId::new(row.get::<_, String>(0)?)),
+        )
         .optional()
 }
 
 fn write_owner(
     transaction: &Transaction<'_>,
-    owner: &Owner,
+    channel: &ChannelId,
+    owner: &SenderId,
     now: SystemTime,
 ) -> rusqlite::Result<()> {
     transaction.execute(
-        "INSERT OR REPLACE INTO owner (singleton, channel_id, sender_id, paired_at)
-         VALUES (1, ?1, ?2, ?3)",
-        params![
-            owner.channel.as_str(),
-            owner.sender.as_str(),
-            unix_millis(now)
-        ],
+        "INSERT OR REPLACE INTO owner (channel_id, sender_id, paired_at) VALUES (?1, ?2, ?3)",
+        params![channel.as_str(), owner.as_str(), unix_millis(now)],
     )?;
     Ok(())
 }
 
 /// Takes away what must not outlast the current owner's access: waiting
 /// messages, uncollected replies, open approvals and conversations. All of it
-/// is theirs, because there is only ever one owner.
+/// is theirs, because an account only ever has one owner.
 /// Marking the running one as stopped keeps its result from being saved; the
 /// agent itself is stopped by whoever watches [`Gatekeeper::owner`].
-fn retire_owner(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
+pub(crate) fn retire_owner(connection: &Connection, channel: &ChannelId) -> rusqlite::Result<()> {
+    let channel = channel.as_str();
     let now = unix_millis(SystemTime::now());
+    void_pending(connection, channel)?;
     for statement in [
-        "UPDATE events SET processed_at = ?1 WHERE processed_at IS NULL",
-        "UPDATE runs SET state = 'stopped', finished_at = ?1 WHERE state IN ('queued', 'running')",
-        "UPDATE approvals SET state = 'void', decided_at = ?1 WHERE state = 'pending'",
+        "UPDATE events SET processed_at = ?2 WHERE channel_id = ?1 AND processed_at IS NULL",
+        "UPDATE runs SET state = 'stopped', finished_at = ?2
+         WHERE channel_id = ?1 AND state IN ('queued', 'running')",
     ] {
-        transaction.execute(statement, [now])?;
+        connection.execute(statement, params![channel, now])?;
     }
-    transaction.execute("DELETE FROM outbox WHERE state <> 'delivered'", [])?;
-    transaction.execute("DELETE FROM sessions", [])?;
+    for statement in [
+        "DELETE FROM outbox WHERE channel_id = ?1 AND state <> 'delivered'",
+        "DELETE FROM sessions WHERE channel_id = ?1",
+        "UPDATE channel_agents SET stopped_runs = NULL WHERE channel_id = ?1",
+    ] {
+        connection.execute(statement, [channel])?;
+    }
     Ok(())
 }
 

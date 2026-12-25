@@ -1,7 +1,7 @@
 # codex-agent Specification
 
 ## Purpose
-定義 homepigeon 如何執行使用者自己安裝並登入的 Codex，包含延續對話與停止，以及哪些操作必須先由擁有者核准。
+以擁有者安裝並登入、未修改的 Codex 執行工作，並確保修改檔案、連線網路與離開沙箱的操作都先經過擁有者同意，不受使用者設定中的略過模式影響。
 
 ## Requirements
 ### Requirement: 執行使用者的 Codex
@@ -29,3 +29,4 @@
 #### Scenario: 專案內的設定
 - **WHEN** 工作目錄含有使用者尚未信任的 `.codex` 設定
 - **THEN** 不會生效，也不會被標為信任
+

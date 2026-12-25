@@ -3,15 +3,11 @@
 use std::path::{Path, PathBuf};
 
 use homepigeon_autostart::{Autostart, State};
-use homepigeon_broker::{PUSH, Push, WORKING_DIR};
-use homepigeon_channel_line::client::ApiError;
-use homepigeon_core::{agent::ApprovalId, sensitive::Sensitive};
-use homepigeon_store::{RunDetails, RunRecord, StartPairingError, Store, secrets::SecretName};
-use serde::{Deserialize, Serialize};
+use homepigeon_store::{RunDetails, RunRecord, Store};
 
-use crate::{Engine, Field, LINE_ACCOUNT, LINK_VERIFIED, Refused, lock};
+use crate::{Engine, Refused};
 #[cfg(target_os = "linux")]
-use crate::{SECRETS_IN_FILE, YES};
+use crate::{SECRETS_IN_FILE, YES, lock};
 
 /// What the agent runs or obeys without asking, if it is in the directory.
 const PROJECT_FILES: [&str; 4] = [
@@ -20,20 +16,6 @@ const PROJECT_FILES: [&str; 4] = [
     ".mcp.json",
     ".codex/config.toml",
 ];
-
-/// The official account, for showing. Holds no secret.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LineAccount {
-    pub user_id: String,
-    pub basic_id: String,
-    pub name: String,
-}
-
-impl LineAccount {
-    pub(crate) fn parse(setting: &str) -> Option<Self> {
-        serde_json::from_str(setting).ok()
-    }
-}
 
 /// What the owner should know before choosing a directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,7 +57,7 @@ impl Engine {
             })
     }
 
-    pub async fn inspect_dir(&self, path: &str) -> Result<DirReport, Refused> {
+    pub(crate) async fn inspect_dir(&self, path: &str) -> Result<DirReport, Refused> {
         let path = PathBuf::from(unquote(path));
         if !path.is_absolute() {
             return Err(Refused::invalid("請填入完整的絕對路徑。"));
@@ -90,84 +72,6 @@ impl Engine {
             .ok_or_else(|| Refused::invalid("找不到這個資料夾，請先建立它。"))
     }
 
-    /// Only call this after the owner saw the report and agreed.
-    pub async fn set_working_dir(&self, path: &str) -> Result<(), Refused> {
-        let path = self.inspect_dir(path).await?.path;
-        self.db(move |store| store.set_setting(WORKING_DIR, &path.to_string_lossy()))
-            .await?;
-        Ok(())
-    }
-
-    /// Saves the credentials if LINE accepts the token. Another account than
-    /// before also ends the pairing, since LINE knows people by other ids there.
-    pub async fn set_line(
-        &self,
-        channel_secret: Sensitive<String>,
-        access_token: Sensitive<String>,
-    ) -> Result<LineAccount, Refused> {
-        let trimmed = |text: Sensitive<String>| Sensitive::new(text.expose().trim().to_string());
-        let (channel_secret, access_token) = (trimmed(channel_secret), trimmed(access_token));
-        let secret = channel_secret.expose();
-        if secret.len() != 32 || !secret.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(Refused::field(
-                Field::ChannelSecret,
-                "Channel secret 應為 32 個英數字元，請重新複製。",
-            ));
-        }
-        let token = access_token.expose();
-        if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err(Refused::field(
-                Field::AccessToken,
-                "Channel access token 的格式不正確，請重新複製。",
-            ));
-        }
-        let info = match self.line_client(access_token.clone()) {
-            Ok(client) => client.bot_info().await,
-            Err(error) => Err(error),
-        }
-        .map_err(|error| {
-            Refused::invalid(match error {
-                ApiError::InvalidToken => {
-                    return Refused::field(
-                        Field::AccessToken,
-                        "LINE 不接受這個 channel access token，沒有儲存。",
-                    );
-                }
-                ApiError::Unreachable | ApiError::NoAnswer => {
-                    "連不上 LINE，沒有儲存。請檢查網路後再試一次。"
-                }
-                _ => "LINE 回報錯誤，沒有儲存。請稍後再試一次。",
-            })
-        })?;
-        let account = LineAccount {
-            user_id: info.user_id,
-            basic_id: info.basic_id,
-            name: info.display_name,
-        };
-
-        self.with_secrets(move |secrets| {
-            secrets.set(SecretName::LineChannelSecret, &channel_secret)?;
-            secrets.set(SecretName::LineAccessToken, &access_token)
-        })
-        .await?;
-        let before = self.db(|store| store.setting(LINE_ACCOUNT)).await?;
-        let another = before
-            .as_deref()
-            .and_then(LineAccount::parse)
-            .is_some_and(|before| before.user_id != account.user_id);
-        if another {
-            self.unpair().await?;
-        }
-        let setting = serde_json::to_string(&account).expect("plain text fields");
-        self.db(move |store| {
-            store.set_setting(LINK_VERIFIED, "")?;
-            store.set_setting(LINE_ACCOUNT, &setting)
-        })
-        .await?;
-        self.line_settings.send_replace(());
-        Ok(account)
-    }
-
     /// The owner agrees to keep secrets in a file only they can read.
     pub async fn allow_secrets_file(&self) -> Result<(), Refused> {
         #[cfg(target_os = "linux")]
@@ -176,65 +80,11 @@ impl Engine {
                 .await?;
             *self.secrets.lock().await = None;
             *lock(&self.no_keychain) = false;
-            self.line_settings.send_replace(());
+            self.restart_accounts();
             Ok(())
         }
         #[cfg(not(target_os = "linux"))]
         Err(Refused::invalid("這台電腦使用系統的金鑰儲存區。"))
-    }
-
-    /// The code is then part of the overview.
-    pub async fn start_pairing(&self, replace_owner: bool) -> Result<(), Refused> {
-        let gatekeeper = self.gatekeeper.clone();
-        let code = tokio::task::spawn_blocking(move || gatekeeper.start_pairing(replace_owner))
-            .await
-            .expect("pairing does not panic")
-            .map_err(|error| match error {
-                StartPairingError::WouldReplaceOwner => {
-                    Refused::invalid("已有配對的帳號，請先確認要更換。")
-                }
-                StartPairingError::Store(error) => Refused::Store(error),
-            })?;
-        *lock(&self.pairing_code) = Some(code);
-        Ok(())
-    }
-
-    pub fn cancel_pairing(&self) {
-        self.gatekeeper.cancel_pairing();
-        *lock(&self.pairing_code) = None;
-    }
-
-    pub async fn unpair(&self) -> Result<(), Refused> {
-        let gatekeeper = self.gatekeeper.clone();
-        tokio::task::spawn_blocking(move || gatekeeper.unpair())
-            .await
-            .expect("pairing does not panic")?;
-        *lock(&self.pairing_code) = None;
-        Ok(())
-    }
-
-    pub async fn set_push(&self, push: Push) -> Result<(), Refused> {
-        self.db(move |store| store.set_setting(PUSH, push.as_setting()))
-            .await?;
-        Ok(())
-    }
-
-    /// Returns `false` if the request had already been decided or ended.
-    pub async fn decide(&self, id: ApprovalId, allow: bool) -> Result<bool, Refused> {
-        let broker = lock(&self.broker).clone();
-        Ok(match broker {
-            Some(broker) => broker.decide(id, allow).await?,
-            None => false,
-        })
-    }
-
-    /// Returns `false` if the run had already ended.
-    pub async fn stop(&self, run: i64) -> Result<bool, Refused> {
-        let broker = lock(&self.broker).clone();
-        Ok(match broker {
-            Some(broker) => broker.stop(run).await?,
-            None => false,
-        })
     }
 
     /// The newest first, below the id `before`.

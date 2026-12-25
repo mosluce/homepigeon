@@ -1,7 +1,8 @@
 //! Receives webhooks: verify, store, and only then acknowledge.
 
 use std::{
-    sync::Arc,
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -9,24 +10,34 @@ use axum::{
     Router,
     body::{HttpBody, to_bytes},
     extract::{Request, State},
-    http::StatusCode,
-    routing::{get, post},
+    http::{Method, StatusCode},
+    routing::get,
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
 use hmac::{Hmac, KeyInit, Mac};
 use homepigeon_core::{
     channel::{
-        ChannelId, ChatId, ChatKind, EventId, EventSink, Inbound, InboundBody, ReplyHandle,
-        SenderId,
+        ChannelError, ChannelId, ChatId, ChatKind, EventId, EventSink, Inbound, InboundBody,
+        ReplyHandle, SenderId,
     },
     sensitive::Sensitive,
 };
+use homepigeon_store::LEGACY_ACCOUNT;
 use serde::Deserialize;
 use sha2::Sha256;
-
-use crate::WEBHOOK_PATH;
+use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 
 const MAX_BODY: usize = 1024 * 1024;
+
+/// Where LINE sends the messages of an account, below the public URL.
+pub fn webhook_path(account: &ChannelId) -> String {
+    match account.as_str() {
+        // Set at LINE before there were several.
+        LEGACY_ACCOUNT => "/line/webhook".into(),
+        id => format!("/line/{id}/webhook"),
+    }
+}
 
 struct Webhook {
     channel: ChannelId,
@@ -34,25 +45,78 @@ struct Webhook {
     sink: Arc<dyn EventSink>,
 }
 
-pub fn router(
-    channel: ChannelId,
-    channel_secret: Sensitive<String>,
-    sink: Arc<dyn EventSink>,
-) -> Router {
-    let instance = uuid::Uuid::new_v4().to_string();
-    Router::new()
-        .route(WEBHOOK_PATH, post(receive))
-        // Tells whether a public URL leads to this very process.
-        .route("/healthz", get(async move || instance))
-        .with_state(Arc::new(Webhook {
+/// What the tunnel exposes: the webhooks of all accounts that are running, and
+/// a health check. Accounts can come and go while it is served.
+#[derive(Default)]
+pub struct Webhooks {
+    /// By path.
+    accounts: Mutex<HashMap<String, Arc<Webhook>>>,
+}
+
+impl Webhooks {
+    pub async fn serve(
+        self: &Arc<Self>,
+        listener: TcpListener,
+        shutdown: CancellationToken,
+    ) -> std::io::Result<()> {
+        let instance = uuid::Uuid::new_v4().to_string();
+        let router = Router::new()
+            // Tells whether a public URL leads to this very process.
+            .route("/healthz", get(async move || instance))
+            .fallback(receive)
+            .with_state(self.clone());
+        axum::serve(listener, router)
+            .with_graceful_shutdown(shutdown.cancelled_owned())
+            .await
+    }
+
+    /// Passes the events of an account on until the result is dropped.
+    pub(crate) fn open(
+        self: &Arc<Self>,
+        channel: ChannelId,
+        channel_secret: Sensitive<String>,
+        sink: Arc<dyn EventSink>,
+    ) -> Result<Open, ChannelError> {
+        let path = webhook_path(&channel);
+        let mut accounts = self.accounts();
+        if accounts.contains_key(&path) {
+            return Err(ChannelError("it was already started".into()));
+        }
+        let webhook = Webhook {
             channel,
             channel_secret,
             sink,
-        }))
+        };
+        accounts.insert(path.clone(), Arc::new(webhook));
+        Ok(Open {
+            webhooks: self.clone(),
+            path,
+        })
+    }
+
+    fn accounts(&self) -> MutexGuard<'_, HashMap<String, Arc<Webhook>>> {
+        self.accounts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
-async fn receive(State(webhook): State<Arc<Webhook>>, request: Request) -> StatusCode {
+pub(crate) struct Open {
+    webhooks: Arc<Webhooks>,
+    path: String,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.webhooks.accounts().remove(&self.path);
+    }
+}
+
+async fn receive(State(webhooks): State<Arc<Webhooks>>, request: Request) -> StatusCode {
     let (head, body) = request.into_parts();
+    let webhook = webhooks.accounts().get(head.uri.path()).cloned();
+    // Says nothing about which accounts there are.
+    let Some(webhook) = webhook.filter(|_| head.method == Method::POST) else {
+        return StatusCode::NOT_FOUND;
+    };
     // Turn away what cannot be valid before reading its body.
     let Some(signature) = head.headers.get("x-line-signature") else {
         tracing::warn!("webhook refused: no signature");

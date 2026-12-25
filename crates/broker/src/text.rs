@@ -15,17 +15,16 @@ pub const NEW_CONVERSATION: &str = "已開始新的對話。";
 pub const INTERRUPTED: &str =
     "執行中的工作因 homepigeon 結束而中斷，不會自動重新執行。需要的話請再傳送一次。";
 pub const EXPIRED: &str = "這則訊息等待太久，沒有執行。需要的話請再傳送一次。";
-pub const NO_WORKING_DIR: &str = "尚未選擇工作目錄。請先在電腦上開啟 homepigeon 主控台完成設定。";
+pub const NO_AGENT: &str = "尚未完成 agent 的設定。請先在電腦上開啟 homepigeon 主控台完成設定。";
 pub const WORKING_DIR_GONE: &str =
     "找不到選定的工作目錄，沒有執行。請在電腦上的 homepigeon 主控台重新選擇。";
-pub const SETTING_CHANGED: &str = "（工作目錄或 agent 已變更，這是新的對話。）";
+pub const SETTING_CHANGED: &str = "（工作目錄已變更，這是新的對話。）";
 pub const NO_REPLY: &str = "（已完成，沒有文字回覆。）";
 pub const WORKING: &str = "處理中，完成後點「查看結果」就會收到回覆。";
 pub const SHOW_RESULT: &str = "查看結果";
 pub const CONTINUE: &str = "繼續";
 pub const NOTHING_TO_SHOW: &str = "目前沒有等待查看的結果。";
 pub const MAYBE_DUPLICATE: &str = "（上次傳送時連線中斷，以下內容可能重複。）";
-pub const ASKS: &str = "需要你的同意才能執行：";
 pub const ALLOW: &str = "允許";
 pub const DENY: &str = "拒絕";
 pub const SHORTENED: &str =
@@ -41,14 +40,35 @@ pub fn unanswered(requests: usize) -> String {
     format!("（有 {requests} 個操作因為等待同意逾時而沒有執行。）")
 }
 
-pub fn status(running_for: Option<Duration>, work: Workload) -> String {
+pub fn took_over(agent: &str, stopped: u32) -> String {
+    let stopped = match stopped {
+        0 => String::new(),
+        runs => format!("先前的 {runs} 個工作已停止。"),
+    };
+    format!("（現在由「{agent}」回覆，這是新的對話。{stopped}）")
+}
+
+/// `number` tells the requests of one run apart.
+pub fn asks(agent: Option<&str>, number: u32, action: &str) -> String {
+    let agent = agent.map(|name| format!("「{name}」")).unwrap_or_default();
+    let number = match number {
+        0 | 1 => String::new(),
+        number => format!("第 {number} 個請求："),
+    };
+    format!("{number}{agent}需要你的同意才能{action}：")
+}
+
+pub fn status(running_for: Option<Duration>, work: Workload, agent: Option<&str>) -> String {
     let running = match running_for {
         Some(time) => format!("執行中，已經過 {}", duration(time)),
         None => "目前沒有執行中的工作".to_string(),
     };
     let approval = if work.approvals > 0 { "是" } else { "否" };
+    let agent = agent
+        .map(|name| format!("\nAgent：{name}"))
+        .unwrap_or_default();
     format!(
-        "{running}\n排隊中：{} 則\n等待核准：{approval}",
+        "{running}\n排隊中：{} 則\n等待核准：{approval}{agent}",
         work.queued
     )
 }

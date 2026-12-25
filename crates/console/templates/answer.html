@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% import "macros.html" as macros %}
+{% block title %}更換 agent{% endblock %}
+{% block nav %}{% call macros::nav("") %}{% endcall %}{% endblock %}
+{% block content %}
+<h1>改由「{{ agent.name }}」回覆「{{ name }}」？</h1>
+<div class="warning">
+<p><strong>「{{ before }}」還有 {{ runs }} 個工作沒有完成，更換後會全部停止。</strong></p>
+<ul>
+<li>執行中的工作會中斷，可能留下只改到一半的檔案。排隊中的工作不會執行。</li>
+<li>等待你決定的權限請求會失效。</li>
+<li>下一則訊息會開始新的對話，換回來也不會接續先前的對話。</li>
+<li>已經完成、還沒查看的結果會保留。</li>
+<li>其他官方帳號不受影響。</li>
+</ul></div>
+<form method="post" action="answer"><input type="hidden" name="account" value="{{ account }}"><input type="hidden" name="agent" value="{{ agent.id }}"><input type="hidden" name="confirmed" value="yes">
+<div class="row"><button class="danger">停止並更換</button> <a href="account?id={{ account|urlencode }}">取消</a></div></form>
+{% endblock %}

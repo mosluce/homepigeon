@@ -1,6 +1,6 @@
-<details{% if f.flash.wrong("program").is_some() %} open{% endif %}><summary>手動指定 {{ f.agent_name() }} 的位置</summary>
-<form method="post" action="agent">
-<label>{{ f.agent_command() }} 執行檔的絕對路徑<input type="text" name="program" required spellcheck="false" autocomplete="off" value="{{ f.typed_program() }}"{% call macros::invalid(f.flash, "program") %}{% endcall %}></label>
-{% call macros::wrong(f.flash, "program") %}{% endcall %}
+<details{% if p.is_wrong() %} open{% endif %}><summary>手動指定 {{ p.name() }} 的位置</summary>
+<form method="post" action="platform"><input type="hidden" name="kind" value="{{ p.kind() }}">
+<label>{{ p.kind() }} 執行檔的絕對路徑<input type="text" name="program" required spellcheck="false" autocomplete="off" value="{{ p.program() }}"{% if p.is_wrong() %}{% call macros::invalid(f.flash, "program") %}{% endcall %}{% endif %}></label>
+{% if p.is_wrong() %}{% call macros::wrong(f.flash, "program") %}{% endcall %}{% endif %}
 <button>檢查並使用</button>
 </form></details>

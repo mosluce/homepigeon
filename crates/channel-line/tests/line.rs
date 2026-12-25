@@ -16,14 +16,15 @@ use axum::{
 use base64::{Engine, prelude::BASE64_STANDARD};
 use hmac::{Hmac, KeyInit, Mac};
 use homepigeon_channel_line::{
-    LineChannel, WEBHOOK_PATH,
+    LineChannel, Webhooks,
     client::{ApiError, Client},
+    webhook_path,
 };
 use homepigeon_core::{
     channel::{Channel, ChannelId, ChatId, InboundBody, Outbound, ReplyHandle, SendError},
     sensitive::Sensitive,
 };
-use homepigeon_store::{Gatekeeper, Store};
+use homepigeon_store::{Gatekeeper, LineAccount, Saved, Store};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use tokio::net::TcpListener;
@@ -82,12 +83,43 @@ async fn answer(
     (StatusCode::from_u16(status).unwrap(), body.to_string())
 }
 
-async fn channel(base_url: &str) -> (LineChannel, String) {
+/// Serves webhooks until `shutdown`.
+async fn serve(shutdown: CancellationToken) -> (Arc<Webhooks>, String) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
+    let webhooks = Arc::new(Webhooks::default());
+    let served = webhooks.clone();
+    tokio::spawn(async move { served.serve(listener, shutdown).await });
+    (webhooks, url)
+}
+
+fn channel_of(id: &ChannelId, key: &str, base_url: &str, webhooks: &Arc<Webhooks>) -> LineChannel {
     let client = Client::with_base_url(secret(TOKEN), base_url).unwrap();
-    let channel = LineChannel::new(ChannelId::new("line"), secret(SECRET), client, listener);
-    (channel, url)
+    LineChannel::new(id.clone(), secret(key), client, webhooks.clone())
+}
+
+async fn channel(base_url: &str) -> (LineChannel, String) {
+    let (webhooks, url) = serve(CancellationToken::new()).await;
+    (channel_of(&line(), SECRET, base_url, &webhooks), url)
+}
+
+fn line() -> ChannelId {
+    ChannelId::new("line")
+}
+
+/// Adds an official account with the given id.
+fn link(store: &Store, id: &ChannelId) {
+    let Saved::Done(agent) = store
+        .add_agent(id.as_str(), "claude", Path::new("/work"))
+        .unwrap()
+    else {
+        return;
+    };
+    let account = LineAccount {
+        channel: id.clone(),
+        ..LineAccount::new(id.as_str().into(), String::new(), String::new())
+    };
+    store.add_line_account(&account, agent).unwrap();
 }
 
 /// A running webhook that stores into `dir`.
@@ -100,12 +132,15 @@ struct Webhook {
 impl Webhook {
     async fn start(dir: &Path) -> Self {
         let store = Arc::new(Store::open(dir).unwrap());
-        let (channel, url) = channel("http://127.0.0.1:1").await;
+        link(&store, &line());
         let shutdown = CancellationToken::new();
-        let sink = Arc::new(Gatekeeper::new(store.clone(), "paired").unwrap());
+        let (webhooks, url) = serve(shutdown.clone()).await;
+        let channel = channel_of(&line(), SECRET, "http://127.0.0.1:1", &webhooks);
+        let sink = Arc::new(Gatekeeper::new(store.clone(), line(), "paired").unwrap());
         let stop = shutdown.clone();
         let gatekeeper = sink.clone();
         tokio::spawn(async move { channel.run(sink, stop).await.unwrap() });
+        opened(&url, &line()).await;
         let webhook = Self {
             store,
             url,
@@ -123,7 +158,7 @@ impl Webhook {
 
     async fn post(&self, body: String, signature: Option<String>) -> u16 {
         let mut request = reqwest::Client::new()
-            .post(format!("{}{WEBHOOK_PATH}", self.url))
+            .post(format!("{}{}", self.url, webhook_path(&line())))
             .body(body);
         if let Some(signature) = signature {
             request = request.header("x-line-signature", signature);
@@ -138,7 +173,7 @@ impl Webhook {
     }
 
     fn take(&self) -> Option<InboundBody> {
-        let event = self.store.next_event().unwrap()?;
+        let event = self.store.next_event(&line()).unwrap()?;
         self.store.finish_event(event.id).unwrap();
         Some(event.body)
     }
@@ -150,8 +185,23 @@ impl Drop for Webhook {
     }
 }
 
+/// Waits until the account receives messages.
+async fn opened(url: &str, id: &ChannelId) {
+    let url = format!("{url}{}", webhook_path(id));
+    let client = reqwest::Client::new();
+    let since = std::time::Instant::now();
+    while client.post(&url).send().await.unwrap().status() == 404 {
+        assert!(since.elapsed() < Duration::from_secs(5), "not opened");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 fn sign(body: &str) -> String {
-    let mut mac = Hmac::<Sha256>::new_from_slice(SECRET.as_bytes()).unwrap();
+    sign_with(SECRET, body)
+}
+
+fn sign_with(key: &str, body: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes()).unwrap();
     mac.update(body.as_bytes());
     BASE64_STANDARD.encode(mac.finalize().into_bytes())
 }
@@ -180,7 +230,7 @@ async fn a_signed_message_is_stored_before_the_answer() {
     let webhook = Webhook::start(dir.path()).await;
     assert_eq!(webhook.deliver(json!([event("e1", json!({}))])).await, 200);
 
-    let stored = webhook.store.next_event().unwrap().unwrap();
+    let stored = webhook.store.next_event(&line()).unwrap().unwrap();
     assert_eq!(stored.sender.as_str(), "U1");
     assert_eq!(stored.chat.as_str(), "U1");
     assert_eq!(stored.reply, Some(ReplyHandle::new("reply-1")));
@@ -212,7 +262,8 @@ async fn status_before_body(url: &str, headers: &str) -> String {
 
     let address = url.strip_prefix("http://").unwrap();
     let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
-    let head = format!("POST {WEBHOOK_PATH} HTTP/1.1\r\nhost: x\r\n{headers}\r\n");
+    let path = webhook_path(&line());
+    let head = format!("POST {path} HTTP/1.1\r\nhost: x\r\n{headers}\r\n");
     stream.write_all(head.as_bytes()).await.unwrap();
     let mut start = [0; 12];
     tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut start))
@@ -250,8 +301,9 @@ async fn an_endless_body_is_cut_off() {
         .await
         .unwrap()
         .into_split();
+    let path = webhook_path(&line());
     let head = format!(
-        "POST {WEBHOOK_PATH} HTTP/1.1\r\nhost: x\r\nx-line-signature: x\r\n\
+        "POST {path} HTTP/1.1\r\nhost: x\r\nx-line-signature: x\r\n\
          transfer-encoding: chunked\r\n\r\n"
     );
     to.write_all(head.as_bytes()).await.unwrap();
@@ -306,9 +358,10 @@ async fn a_failure_to_store_is_reported_to_line() {
     }
     let (channel, url) = channel("http://127.0.0.1:1").await;
     tokio::spawn(async move { channel.run(Arc::new(Full), CancellationToken::new()).await });
+    opened(&url, &line()).await;
     let body = json!({ "events": [event("e1", json!({}))] }).to_string();
     let response = reqwest::Client::new()
-        .post(format!("{url}{WEBHOOK_PATH}"))
+        .post(format!("{url}{}", webhook_path(&line())))
         .header("x-line-signature", sign(&body))
         .body(body)
         .send()
@@ -347,6 +400,7 @@ async fn nothing_else_is_served() {
         ("/healthz", 200),
         ("/", 404),
         ("/console", 404),
+        ("/line/webhook", 404),
         ("/api/x", 404),
     ] {
         let response = reqwest::get(format!("{}{path}", webhook.url))
@@ -354,6 +408,59 @@ async fn nothing_else_is_served() {
             .unwrap();
         assert_eq!(response.status(), status, "{path}");
     }
+}
+
+#[tokio::test]
+async fn accounts_share_the_address_but_not_the_secret() {
+    use homepigeon_core::channel::{EventSink, Inbound, NotStored};
+
+    #[derive(Default)]
+    struct Seen(Mutex<Vec<String>>);
+    #[async_trait::async_trait]
+    impl EventSink for Seen {
+        async fn accept(&self, events: Vec<Inbound>) -> Result<(), NotStored> {
+            let channels = events.iter().map(|e| e.channel.as_str().to_string());
+            self.0.lock().unwrap().extend(channels);
+            Ok(())
+        }
+    }
+    let (webhooks, url) = serve(CancellationToken::new()).await;
+    let seen = Arc::new(Seen::default());
+    let start = |id: &ChannelId, key: &str| {
+        let channel = channel_of(id, key, "http://127.0.0.1:1", &webhooks);
+        let stop = CancellationToken::new();
+        let (sink, token) = (seen.clone(), stop.clone());
+        let task = tokio::spawn(async move { channel.run(sink, token).await });
+        (stop, task)
+    };
+    let post = async |path: &str, key: &str| {
+        let body = json!({ "events": [event("e", json!({}))] }).to_string();
+        let request = reqwest::Client::new()
+            .post(format!("{url}{path}"))
+            .header("x-line-signature", sign_with(key, &body))
+            .body(body);
+        request.send().await.unwrap().status().as_u16()
+    };
+    let (a, b) = (line(), ChannelId::new("b"));
+    let _a = start(&a, "secret of a");
+    opened(&url, &a).await;
+    assert_eq!(post("/line/b/webhook", "secret of b").await, 404);
+    let (stop, task) = start(&b, "secret of b");
+    opened(&url, &b).await;
+
+    assert_eq!(post("/line/webhook", "secret of a").await, 200);
+    assert_eq!(post("/line/b/webhook", "secret of b").await, 200);
+    assert_eq!(post("/line/webhook", "secret of b").await, 401);
+    assert_eq!(post("/line/b/webhook", "secret of a").await, 401);
+    for unknown in ["/line/line/webhook", "/line/c/webhook", "/line//webhook"] {
+        assert_eq!(post(unknown, "secret of a").await, 404, "{unknown}");
+    }
+    assert_eq!(*seen.0.lock().unwrap(), ["line", "b"]);
+
+    stop.cancel();
+    task.await.unwrap().unwrap();
+    assert_eq!(post("/line/b/webhook", "secret of b").await, 404);
+    assert_eq!(post("/line/webhook", "secret of a").await, 200);
 }
 
 #[tokio::test]
