@@ -18,7 +18,7 @@
 | | Claude Code | Codex |
 |---|---|---|
 | macOS | 沙箱（可行性已實測） | 先驗證，通過才開放 |
-| Linux | 沙箱，需要安裝 bubblewrap | 先驗證，通過才開放 |
+| Linux | 沙箱，需要安裝 bubblewrap；Ubuntu 24.04 另需啟用 AppArmor 設定 | 先驗證，通過才開放 |
 | Windows | 沒有沙箱 | 沒有沙箱 |
 
 ### 不在範圍內

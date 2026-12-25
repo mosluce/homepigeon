@@ -4,29 +4,50 @@
 
 ### 已實測
 
-2026-12-25 在 macOS 26.6.2、Claude Code 2.1.357，以 `sandbox-exec` 包住整個 `claude`，用假資料測試：
+2026-12-25，只用假資料。每一條繞出途徑都有「沒有沙箱時會成功」的對照。
+
+**macOS 26.6.2、Claude Code 2.1.357**，`sandbox-exec` 包住整個 `claude`，檔案、系統服務（mach）與 unix socket 都只允許列出的項目：
 
 | 項目 | 結果 |
 |---|---|
-| 訂閱登入（Keychain） | 可用 |
-| 讀取工作目錄與共享資料夾 | 可以 |
-| 寫入唯讀的共享資料夾 | 被拒絕 |
-| 讀取其他資料夾：直接讀、經由 symlink、建立 hard link | 都被拒絕 |
-| 以 Claude 的 Read 工具讀取其他資料夾 | 被拒絕 |
-| 經由 `launchctl submit` 在外面執行 | 被拒絕；沒有沙箱時會成功 |
-| 看不到其他專案的 `~/.claude/projects`，仍可接續自己的對話 | 可以 |
+| 訂閱登入、權限請求、MCP server、接續對話 | 正常 |
+| 讀取工作目錄與共享資料夾；寫入工作目錄 | 可以 |
+| 讀取其他資料夾：檔案工具、指令、子程序、symlink、hard link | 被拒絕 |
+| 寫入唯讀的共享資料夾、`.git/hooks`、`.claude` | 被拒絕 |
+| 繞出：`launchctl`、Apple Events、剪貼簿、Spotlight、其他 App 的設定、Docker socket、對其他 process 送訊號 | 被拒絕 |
+| `~/.claude.json` 唯讀 | 正常執行 |
+| 停止 | 2.3 秒內結束，沒有殘留 |
 | 在沙箱內再執行 `sandbox-exec` | 失敗，兩層無法並存 |
 
-測試的規則是「拒絕家目錄與 `/Volumes`」，**不是**下面決定的「只允許列出的路徑」，後者仍要驗證。Linux 與 Codex 都還沒有實測。
+實測中發現、實作時必須遵守：
 
-### 來自文件與原始碼，尚未實測
+- 規則一律使用 `file-read*` 與 `file-write*`。較具體的 `file-read-data` 會蓋過較籠統的允許，**與先後順序無關**，曾使對話寫得進去卻讀不回來。
+- `.git` 必須禁止改名，否則改名後就能修改 hooks 再改回來。
+- 登入更新時由 process 自己寫入 Keychain 檔案。要允許寫入 `login.keychain-db`、`login.keychain-db.sb-*` 與 `.fl*`，否則更新失敗，可能使擁有者被登出。不需要開放整個資料夾。
+- git 需要讀取 `~/.gitconfig` 與 `~/.config/git`，以及 `xcrun_db*` 暫存檔。
 
-Codex 0.180.0：
+**Ubuntu 24.04（核心 6.8）、bubblewrap 0.9.0**，沒有執行真正的 Claude Code：
 
-- 可用 permission profile（Beta）限制讀取；`:root` 設為 `deny` 時，核准後仍不離開 profile。
-- MCP server 不受 profile 限制。
-- 工作目錄可寫入時，可能把專案標為信任，讓裡面的設定生效。
-- Windows 的 `unelevated` 沙箱不支援限制讀取。
+- 預設會失敗（`setting up uid map: Permission denied`）。安裝 `apparmor-profiles` 並啟用其中的 `bwrap-userns-restrict` 後可用，需要系統管理員權限。
+- 讀取其他資料夾、寫入唯讀資料夾、hooks、session D-Bus、systemd 與 `sudo` 都被拒絕，DNS 與 HTTPS 正常，停止後沒有殘留。
+- `.git` 仍可改名，因此要把 `.git` 本身也設為掛載點。這一點尚未實測。
+- 與本機共用網路，所以看得到 abstract unix socket。
+
+**macOS、Codex 0.180.0**（官方套件，未安裝到系統），經由 app-server：
+
+- `:root` 為 `deny` 的 profile 可限制讀取；**核准離開沙箱後仍讀不到**。
+- 只停用設定檔中的 MCP server 不夠，外掛仍會啟動自己的 server。再關閉 `apps`、`plugins`、`hooks`、`computer_use` 與 `browser_use` 後就沒有任何 server 啟動。
+- 使用者的 `config.toml` 沒有改變，也沒有新增信任的專案。工作目錄可寫時，是以 `trust_level: untrusted` 測試的。
+- 需要另外允許讀取 `/opt`，否則 Homebrew 的程式無法執行。
+- 核准的行為取決於設定：
+
+| | 工作目錄 | 核准政策 | 讀取 | 修改檔案 | 核准後的指令能否寫入 |
+|---|---|---|---|---|---|
+| A | 唯讀 | `on-request` | 不詢問 | 詢問 | **不能**，建置與 `git commit` 會失敗 |
+| B | 可寫 | `untrusted` | **`cat` 也會詢問** | 詢問 | 能 |
+| C | 可寫 | `on-request` | 不詢問 | **不詢問** | 能 |
+
+Linux 上的 Codex 尚未實測。Windows 的 `unelevated` 沙箱依文件不支援限制讀取。
 
 ## Goals / Non-Goals
 
@@ -69,8 +90,10 @@ Codex 0.180.0：
 | 共享資料夾 | 讀取，或擁有者開放的讀寫 |
 | 系統檔案與常見的程式目錄，如 `/usr`、`/opt/homebrew` | 讀取 |
 | agent 程式的所在位置、homepigeon 的執行檔 | 讀取 |
-| `~/.claude`、`~/.claude.json` | 讀寫，但有下列例外 |
-| `~/Library/Keychains`（macOS） | 讀取，登入需要 |
+| `~/.claude.json` | 讀取 |
+| `~/.claude` | 只有執行需要的項目，不是整個目錄 |
+| `~/.gitconfig`、`~/.config/git` | 讀取 |
+| `~/Library/Keychains`（macOS） | 讀取，並可寫入登入檔 |
 | 這個 agent 專用的暫存目錄 | 讀寫 |
 
 **一定拒絕**，優先於以上所有項目，也優先於共享資料夾：
@@ -80,16 +103,15 @@ Codex 0.180.0：
 - 寫入會在沙箱外生效的設定：`~/.claude` 的 settings、hooks、skills、plugins、agents、commands 與 `CLAUDE.md`；工作目錄與可寫資料夾中的 `.claude` 設定、`.mcp.json`、`.codex`、`.git/hooks`
 - 請其他程式代為執行的途徑：`launchctl`、開啟其他 App、Apple Events、Docker 等 container 的 socket；Linux 則不提供 session D-Bus 與 systemd 的 socket
 
-`~/.claude.json` 含有 MCP 設定，也會被 Claude Code 更新。能否改為唯讀而不影響執行，在第一組 task 確認；不行的話列為已知限制。
+`~/.claude` 除了對話，還有貼上的內容、檔案的舊版本與工作紀錄等，會隨版本增加，因此也用允許清單。`~/.claude.json` 含有 MCP 設定，設為唯讀，避免加入之後在沙箱外執行的 server。
 
-### Codex：用它自己的 permission profile，先驗證
+### Codex：用它自己的 permission profile
 
-Codex 已在自己的沙箱中執行指令，外面再包一層會使它失敗。因此每次以不可猜測的名稱建立 profile：`:root` 拒絕、`:minimal` 與共享資料夾可讀、工作目錄可讀。每次使用新名稱，是因為同名的 profile 會與使用者的設定合併。
+Codex 已在自己的沙箱中執行指令，外面再包一層會使它失敗。因此每次以不可猜測的名稱建立 profile：`:root` 拒絕，`:minimal`、`/opt` 與共享資料夾可讀。每次使用新名稱，是因為同名的 profile 會與使用者的設定合併。
 
-有兩點可能使它不可行，所以**第一組 task 先驗證，沒通過就標示「沒有沙箱」，並在實作其餘部分前告知擁有者**：
+MCP server、外掛與 hooks 不受 profile 限制，所以使用沙箱時全部關閉。啟動後若仍有 server 回報狀態，就停止工作並說明，因為之後的版本可能增加新的來源。
 
-1. 核准後的指令仍受 profile 限制，可能無法寫入工作目錄。直接把工作目錄設為可寫，則修改檔案不再詢問，也可能把專案標為信任，違反現有的規格。
-2. MCP server 在 profile 之外。必須能在這個工作中停用它們，否則不能標示為沙箱。
+工作目錄與核准採用上表 A、B、C 中的哪一種，**待擁有者決定**。
 
 ### 共享資料夾屬於 agent
 
@@ -132,5 +154,5 @@ Codex 已在自己的沙箱中執行指令，外面再包一層會使它失敗�
 
 ## Open Questions
 
-- Codex 的兩項驗證結果；若核准後無法寫入，要維持「沒有沙箱」，還是接受工作目錄內的修改不再詢問，由擁有者決定。
-- Linux 的 bwrap 在 Ubuntu 24.04 之後預設的 AppArmor 限制下，是否需要額外設定（推測需要）。
+- Codex 採用 A、B 或 C，由擁有者決定。
+- 真正的 Claude Code 在 Linux 沙箱中的登入與更新，需要在 7.3 以真實的電腦確認。
