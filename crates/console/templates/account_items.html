@@ -39,6 +39,11 @@
 {% call macros::result(f.flash, "push") %}{% endcall %}
 {% if a.line.push_quota_exhausted %}<p class="flash bad">官方帳號的訊息額度已用完。結果仍會保留，在 LINE 點「查看結果」或傳送任何訊息即可取得。</p>{% endif %}
 </div>
+<div class="item" id="yolo">
+<form class="line" method="post" action="yolo"><input type="hidden" name="account" value="{{ a.line.id() }}"><span class="what"><label class="check"><input type="checkbox" name="yolo" value="on" aria-describedby="yolo-note"{% if a.line.allowed.yolo %} checked{% endif %}><strong>yolo 模式</strong></label><small id="yolo-note">從這個官方帳號傳來的工作，agent 執行任何操作前都不再詢問，包括刪除檔案、執行指令與傳送資料，<strong>直到你取消勾選</strong>。讀到惡意內容時沒有人把關，請只在信任的工作目錄使用。</small></span>
+<button data-changed>儲存</button></form>
+{% call macros::result(f.flash, "yolo") %}{% endcall %}
+</div>
 <div class="item" id="remove">
 <form class="line" method="post" action="remove-account"><input type="hidden" name="account" value="{{ a.line.id() }}"><span class="what"><strong>移除官方帳號</strong><small>停止它的工作，並刪除這台電腦上的憑證、配對與對話。下一步會先說明影響。</small></span><button class="danger">移除…</button></form>
 </div>

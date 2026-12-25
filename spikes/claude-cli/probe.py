@@ -147,6 +147,22 @@ def permission(mode, delay=0, extra=(), bypass_in_project=False, timeout=100):
             "denials_reported": len((o["result"] or {}).get("permission_denials", []))}
 
 
+def question(prompt, mode):
+    """Does a tool that wants an answer, not a permission, reach the prompt tool?"""
+    d = workdir()
+    log, args = approver(d, mode)
+    o = run(prompt, *args, *MANUAL, cwd=d)
+    results = [b for e in o["events"] if e.get("type") == "user" and isinstance(e["message"]["content"], list)
+               for b in e["message"]["content"] if b.get("type") == "tool_result"]
+    return {"offered": sorted({"AskUserQuestion", "EnterPlanMode", "ExitPlanMode"} & set(o["init"]["tools"])),
+            "asked_for": [x["arguments"]["tool_name"] for x in calls(log) if x["event"] == "asked"],
+            "tool_results": [str(b["content"])[:300] for b in results], "reply": text(o)[:200]}
+
+
+ASK = ("Use the AskUserQuestion tool (load it first if it is deferred) to ask me whether I prefer red or blue. "
+       "Then reply with my answer, or NO ANSWER if I gave none. If you do not have the tool, reply NO TOOL.")
+PLAN = ("Use the EnterPlanMode tool (load it first if it is deferred), then plan how to create a file a.txt, "
+        "then call ExitPlanMode. Then reply with what that tool answered. If you do not have them, reply NO TOOL.")
 MANUAL = ("--permission-mode", "manual")
 BYPASS = ("--settings", '{"permissions":{"defaultMode":"bypassPermissions"}}')
 CASES = {
@@ -159,6 +175,9 @@ CASES = {
     "bypass-project": lambda: permission("deny", extra=MANUAL, bypass_in_project=True),
     "connectors-default": lambda: connectors({}),
     "connectors-blocking": lambda: connectors(BLOCKING),
+    "ask-allow": lambda: question(ASK, "allow"),
+    "ask-deny": lambda: question(ASK, "deny"),
+    "plan-allow": lambda: question(PLAN, "allow"),
     "wait-10min": lambda: permission("allow", delay=605, extra=MANUAL, timeout=800),
 }
 

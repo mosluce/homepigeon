@@ -132,7 +132,7 @@ impl Engine {
         for line in &mut overview.accounts {
             // It may have been removed in the meantime.
             if let Ok(account) = self.account(&line.account.channel) {
-                line.complete(&account);
+                line.complete(&account).await?;
             }
         }
         Ok(overview)

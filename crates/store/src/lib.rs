@@ -23,7 +23,7 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub use agents::{AgentProfile, Choice, Removal, Saved};
-pub use approvals::PendingApproval;
+pub use approvals::{Grant, PendingApproval};
 pub use events::{Queueing, StoredEvent};
 pub use history::{Cleaned, Retention};
 pub use line_accounts::{LEGACY_ACCOUNT, LineAccount, Linked, Note};

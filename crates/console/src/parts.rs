@@ -6,7 +6,8 @@ use homepigeon_broker::visible;
 use homepigeon_channel_line::link::LinkState;
 use homepigeon_core::{agent::AgentError, tunnel::TunnelStatus};
 use homepigeon_engine::{
-    AgentState, Finding, Item, LineOverview, LineState, Overview, Platform, PublicKind, PublicState,
+    AgentState, Allowed, Finding, Item, LineOverview, LineState, Overview, Platform, PublicKind,
+    PublicState,
 };
 use serde::Serialize;
 
@@ -333,6 +334,9 @@ pub struct AccountView {
     /// The one that answers.
     pub agent: String,
     pub queued: u32,
+    pub yolo: bool,
+    /// What the owner allowed in LINE without asking, or empty.
+    pub allowed: String,
     pub parts: Vec<Part>,
 }
 
@@ -366,6 +370,17 @@ pub fn account_views(o: &Overview) -> Vec<AccountView> {
         basic_id: line.account.basic_id.clone(),
         agent: agent_name(line).into(),
         queued: line.queued,
+        yolo: line.allowed.yolo,
+        allowed: match line.allowed {
+            Allowed {
+                hour: Some(left), ..
+            } => format!(
+                "接下來 {} 分鐘內的所有操作",
+                left.as_millis().div_ceil(60_000)
+            ),
+            Allowed { run: true, .. } => "這次工作的所有操作".into(),
+            _ => String::new(),
+        },
         parts: account_parts(o, line),
     };
     o.accounts.iter().map(view).collect()

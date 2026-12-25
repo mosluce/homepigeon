@@ -7,7 +7,10 @@ mod fake_menus;
 use std::{
     collections::HashMap,
     io::{self, Write},
-    sync::{Arc, LazyLock, Mutex},
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -539,12 +542,23 @@ impl Fixture {
         }
     }
 
-    /// Sends a message the way LINE does.
     async fn say(&self, user: &str, text: &str) -> u16 {
         self.say_to(&self.line, user, text).await
     }
 
     async fn say_to(&self, line: &Shared, user: &str, text: &str) -> u16 {
+        let message = json!({ "id": "1", "type": "text", "text": text });
+        self.event(line, user, json!({ "type": "message", "message": message }))
+            .await
+    }
+
+    async fn tap(&self, user: &str, data: &str) -> u16 {
+        let event = json!({ "type": "postback", "postback": { "data": data } });
+        self.event(&self.line, user, event).await
+    }
+
+    /// Sends an event the way LINE does.
+    async fn event(&self, line: &Shared, user: &str, mut event: Value) -> u16 {
         let bot = line.lock().unwrap().bot;
         let secret = if Arc::ptr_eq(line, &self.line) {
             SECRET
@@ -558,14 +572,17 @@ impl Fixture {
             *events
         };
         let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
-        let body = json!({ "destination": bot, "events": [{
-            "type": "message", "mode": "active", "timestamp": now,
-            "webhookEventId": format!("event-{n}"), "replyToken": format!("reply-{n}"),
-            "deliveryContext": { "isRedelivery": false },
-            "source": { "type": "user", "userId": user },
-            "message": { "id": n.to_string(), "type": "text", "text": text },
-        }]})
-        .to_string();
+        for (name, value) in [
+            ("mode", json!("active")),
+            ("timestamp", json!(now)),
+            ("webhookEventId", json!(format!("event-{n}"))),
+            ("replyToken", json!(format!("reply-{n}"))),
+            ("deliveryContext", json!({ "isRedelivery": false })),
+            ("source", json!({ "type": "user", "userId": user })),
+        ] {
+            event[name] = value;
+        }
+        let body = json!({ "destination": bot, "events": [event] }).to_string();
         let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
         mac.update(body.as_bytes());
         let signature = BASE64_STANDARD.encode(mac.finalize().into_bytes());
@@ -628,7 +645,7 @@ const PAGES: [&str; 15] = [
     "live.js",
     "nothing",
 ];
-const ACTIONS: [&str; 22] = [
+const ACTIONS: [&str; 24] = [
     "choose-agent",
     "sign-in",
     "environment",
@@ -649,6 +666,8 @@ const ACTIONS: [&str; 22] = [
     "rich-menu",
     "autostart",
     "decide",
+    "ask-again",
+    "yolo",
     "stop",
     "erase-history",
 ];
@@ -1029,6 +1048,119 @@ async fn the_owner_decides_in_the_console() {
     let page = f.act("decide", &decide("deny")).await;
     assert!(page.contains("已經決定或失效"));
     assert!(f.page("run?id=1").await.contains("已允許"));
+}
+
+/// Asks for permission in every run, each time with another id.
+#[derive(Default)]
+struct AskingAgent(AtomicUsize);
+
+#[async_trait]
+impl Agent for AskingAgent {
+    async fn probe(&self) -> Result<AgentInfo, AgentError> {
+        FakeAgent::default().probe().await
+    }
+
+    async fn run(
+        &self,
+        run: RunRequest,
+        host: Arc<dyn RunHost>,
+        cancel: CancellationToken,
+    ) -> Result<RunOutcome, AgentError> {
+        let number = self.0.fetch_add(1, Ordering::Relaxed) + 1;
+        let approval = Some(request(&format!("request-{number}")));
+        FakeAgent { approval }.run(run, host, cancel).await
+    }
+}
+
+#[tokio::test]
+async fn what_was_allowed_in_line_can_be_ended_in_the_console() {
+    let tunnel = FakeTunnel {
+        public_url: "https://fake.example".into(),
+    };
+    let agent = Arc::new(AskingAgent::default());
+    let f = Fixture::with(agent, keychain(), Arc::new(tunnel)).await;
+    f.set_up().await;
+    let work = f.dir.path().to_str().unwrap().to_string();
+    let account = f.id(&f.line).await;
+    let change = [
+        ("agent", "1"),
+        ("name", "Claude Code"),
+        ("path", &work),
+        ("confirmed", "yes"),
+    ];
+    let endings: [(&str, &[(&str, &str)]); 2] = [
+        ("ask-again", &[("account", &account)]),
+        ("working-dir", &change),
+    ];
+    let mut run = 0;
+    for (action, form) in endings {
+        run += 1;
+        f.say("me", "please").await;
+        // It cannot be started here.
+        let page = f.wait_for("status", "允許這一次").await;
+        assert!(!page.contains("都允許") && !page.contains("ask-again"));
+        f.tap("me", &format!("allow-hour:request-{run}")).await;
+        f.wait_for(&format!("run?id={run}"), "please (ran)").await;
+        let page = f.page("status").await;
+        assert!(page.contains("接下來 60 分鐘內的所有操作"), "{page}");
+
+        run += 1;
+        f.say("me", "again").await;
+        let page = f.wait_for(&format!("run?id={run}"), "again (ran)").await;
+        assert!(page.contains("自動允許（1 小時內都允許）"));
+        assert!(page.contains("echo PRIVATE-command"));
+
+        f.act(action, form).await;
+        assert!(!f.page("status").await.contains("ask-again"), "{action}");
+    }
+    let page = f.act_in("ask-again", &[]).await;
+    assert!(page.contains("目前沒有自動允許的操作。"));
+    let log = String::from_utf8(LOG.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("allowed without asking") && !log.contains("PRIVATE"));
+}
+
+#[tokio::test]
+async fn the_yolo_mode_is_off_until_it_is_checked() {
+    let tunnel = FakeTunnel {
+        public_url: "https://fake.example".into(),
+    };
+    let agent = Arc::new(AskingAgent::default());
+    let f = Fixture::with(agent, keychain(), Arc::new(tunnel)).await;
+    let checked = |page: &str| {
+        let field = page.split_once("name=\"yolo\"").unwrap().1;
+        field.split_once('>').unwrap().0.contains(" checked")
+    };
+    f.set_up().await;
+    assert!(!checked(&f.page("settings").await));
+
+    f.say("me", "please").await;
+    f.wait_for("status", "允許這一次").await;
+    let page = f.act_in("yolo", &[("yolo", "on")]).await;
+    assert!(checked(&page) && page.contains("已開啟 yolo 模式"));
+    let page = f.wait_for("run?id=1", "please (ran)").await;
+    assert!(page.contains("自動允許（yolo 模式）"));
+    assert!(f.page("status").await.contains("yolo 模式開啟中"));
+    f.say("me", "again").await;
+    f.wait_for("run?id=2", "again (ran)").await;
+
+    // Another account does not get it.
+    f.link_second("1").await;
+    let second = f.id(&f.second).await;
+    assert!(!checked(&f.page(&format!("account?id={second}")).await));
+    let page = f.page("status").await;
+    assert!(page.contains("Pigeon") && page.contains("」yolo 模式開啟中"));
+    assert_eq!(page.matches("ask-again").count(), 1);
+    f.act_for(&f.second, "ask-again", &[]).await;
+    assert!(f.page("status").await.contains("yolo 模式開啟中"));
+
+    let page = f.act_in("ask-again", &[]).await;
+    assert!(page.contains("已恢復詢問") && !page.contains("yolo 模式開啟中"));
+    let first = f.id(&f.line).await;
+    assert!(!checked(&f.page(&format!("account?id={first}")).await));
+    assert!(checked(&f.act_in("yolo", &[("yolo", "on")]).await));
+    assert!(!checked(&f.act_in("yolo", &[]).await));
+    f.say("me", "more").await;
+    f.wait_for("status", "允許這一次").await;
 }
 
 #[tokio::test]
@@ -1807,6 +1939,7 @@ async fn the_settings_show_everything_before_anything_is_unfolded() {
         "已配對一個 LINE 帳號",
         "圖文選單</strong>",
         "主動通知</strong>",
+        "yolo 模式</strong>",
         "移除官方帳號</strong>",
         "新增官方帳號</a>",
     ] {

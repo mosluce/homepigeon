@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use homepigeon_broker::{Broker, Limits, Push};
+use homepigeon_broker::{Allowed, Broker, Limits, Push};
 use homepigeon_channel_line::{
     LineChannel,
     client::{ApiError, BotInfo, Client},
@@ -94,6 +94,8 @@ pub struct LineOverview {
     pub push: Push,
     pub push_quota_exhausted: bool,
     pub queued: u32,
+    /// What the agent may do here without asking.
+    pub allowed: Allowed,
 }
 
 impl LineOverview {
@@ -126,12 +128,16 @@ impl LineOverview {
             push: Push::from_setting(store.note(id, Note::Push)?.as_deref()),
             push_quota_exhausted: store.note(id, Note::PushQuotaExhausted)?.is_some(),
             queued: store.workload(id)?.queued,
+            allowed: Allowed {
+                yolo: store.yolo(id)?,
+                ..Allowed::default()
+            },
             account,
         })
     }
 
     /// Adds what is not in the store.
-    pub(crate) fn complete(&mut self, account: &Account) {
+    pub(crate) async fn complete(&mut self, account: &Account) -> Result<(), StoreError> {
         self.state = lock(&account.state).clone();
         self.webhook = account.webhook.borrow().clone();
         self.paired = account.gatekeeper.owner().borrow().is_some();
@@ -139,6 +145,10 @@ impl LineOverview {
         if matches!(self.pairing, PairingStatus::Waiting { .. }) {
             self.pairing_code = lock(&account.pairing_code).clone();
         }
+        if let Some(broker) = account.broker() {
+            self.allowed = broker.allowed().await?;
+        }
+        Ok(())
     }
 }
 
@@ -393,6 +403,35 @@ impl Engine {
         Ok(())
     }
 
+    /// Whether the agent may do everything in this account without asking,
+    /// until this is turned off or the owner of the account changes.
+    pub async fn set_yolo(&self, id: &ChannelId, on: bool) -> Result<(), Refused> {
+        let account = self.account(id)?;
+        match account.broker() {
+            Some(broker) => broker.set_yolo(on).await?,
+            None => {
+                let id = id.clone();
+                self.db(move |store| store.set_yolo(&id, on)).await?;
+            }
+        }
+        tracing::info!(account = id.as_str(), on, "the yolo mode was set");
+        Ok(())
+    }
+
+    /// Asks again for everything in this account. Returns `false` if that was
+    /// so already.
+    pub async fn ask_again(&self, id: &ChannelId) -> Result<bool, Refused> {
+        if let Some(broker) = self.account(id)?.broker() {
+            return Ok(broker.ask_again().await?);
+        }
+        let key = id.clone();
+        let yolo = self.db(move |store| store.yolo(&key)).await?;
+        if yolo {
+            self.set_yolo(id, false).await?;
+        }
+        Ok(yolo)
+    }
+
     /// The owner agrees that LINE stops sending messages of this account to
     /// `current`.
     pub async fn replace_webhook(&self, id: &ChannelId, current: String) -> Result<(), Refused> {
@@ -424,7 +463,7 @@ impl Engine {
         Ok(false)
     }
 
-    fn brokers(&self) -> Vec<Arc<Broker>> {
+    pub(crate) fn brokers(&self) -> Vec<Arc<Broker>> {
         let accounts = lock(&self.accounts);
         accounts.iter().filter_map(|a| a.broker()).collect()
     }

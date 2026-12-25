@@ -93,6 +93,12 @@ pub trait RunHost: Send + Sync {
 
     /// Asks the owner. Any failure to get an answer must be a refusal.
     async fn decide(&self, request: ApprovalRequest) -> Decision;
+
+    /// Like [`Self::decide`], for a tool that wants an answer from the owner
+    /// and not just permission. What they allowed before does not cover it.
+    async fn consult(&self, request: ApprovalRequest) -> Decision {
+        self.decide(request).await
+    }
 }
 
 #[async_trait]

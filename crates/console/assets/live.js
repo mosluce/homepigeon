@@ -94,9 +94,10 @@ addEventListener("load", () => document.querySelector("[aria-invalid]")?.focus()
 
 // Nothing to save before something is different.
 for (const button of document.querySelectorAll("[data-changed]")) {
-  const select = button.form.querySelector("select");
-  const show = () => (button.hidden = select.selectedOptions[0].defaultSelected);
-  select.addEventListener("change", show);
+  const input = button.form.querySelector("select, input[type=checkbox]");
+  const show = () =>
+    (button.hidden = input.matches("select") ? input.selectedOptions[0].defaultSelected : input.checked === input.defaultChecked);
+  input.addEventListener("change", show);
   show();
 }
 
