@@ -143,7 +143,7 @@ Adapter 以 `RunHost::consult()` 送出需要答案的請求，這類請求不�
 - **[誤按較大的範圍]** → 「允許一次」排第一，「拒絕」排最後；`/stop` 與 console 可立即收回
 - **[agent 修改 homepigeon 自己的資料或程式]** → 沒有防護，與現在經核准的指令相同，但範圍內不再逐一顯示。列入安全文件
 - **[組織停用了 Claude Code 的略過模式]** → 自動允許不受該政策控制，效果卻相近。文件請使用者先確認公司允許
-- **[Codex 可能不主動要求離開沙箱]** → 自動允許只能回答有提出的請求，效果可能不如 `danger-full-access`。以真正的 Codex 實測後記錄
+- **[Codex 可能不主動要求離開沙箱]** → 自動允許只能回答有提出的請求，效果可能不如 `danger-full-access`。目前以真正的 Codex 建立檔案，它每次都會主動請求，允許後能完成；連網與多步驟的工作尚未實測
 - **[有些 Claude Code 工具需要的是答案而不是權限]** → 實測 `AskUserQuestion` 會送到 broker，而允許它只會讓 agent 收到「使用者沒有回答」。因此它不受自動允許影響，仍會在 LINE 顯示問題。`ExitPlanMode` 是真正的許可，可以自動允許（見 [實測紀錄](../../../spikes/claude-cli/RESULTS.md)）
 
 ## Migration Plan

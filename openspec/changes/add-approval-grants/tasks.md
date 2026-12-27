@@ -38,5 +38,6 @@
 - [x] 6.2 更新 `README.md` 與 `CHANGELOG.md`
 - [x] 6.3 修改 `openspec/config.yaml` 的原則：配對與設定的放寬仍須在本機操作，自動允許則可由已配對的擁有者從 LINE 開啟
 - [x] 6.4 確認 log 不含自動允許的操作內容（`log_privacy` 測試）
-- [ ] 6.5 自動測試在 Windows、Linux、macOS 的 CI 全部通過，包含 migration 與期限
-- [ ] 6.6 以真實的 LINE 帳號分別用 Claude Code 與 Codex 走完三種允許、`/stop`、從 console 關閉與 yolo 模式（使用者）
+- [x] 6.5 自動測試在 Windows、Linux、macOS 的 CI 全部通過，包含 migration 與期限
+- [x] 6.6 以真實的 LINE 帳號確認：Claude Code 與 Codex 的 yolo 模式開啟後自動允許、關閉後恢復詢問；Codex 的「1 小時內都允許」會自動允許下一個工作，從 console 恢復詢問後又會詢問（使用者）
+- [ ] 6.7 以真實的 LINE 帳號確認其餘項目：「這次工作都允許」自動允許同一個工作的第二個請求（按過兩次，但那兩個工作都只有一個請求）；Claude Code 的「1 小時內都允許」自動允許下一個工作；允許有效時以 `/stop` 結束（使用者）
