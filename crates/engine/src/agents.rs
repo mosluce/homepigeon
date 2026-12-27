@@ -104,6 +104,20 @@ impl Engine {
         kind.ok_or_else(|| Refused::invalid("請先選擇 agent。"))
     }
 
+    /// Whether the agent may do everything without asking, until this is
+    /// turned off or the owner of an account that it answers changes. Turning
+    /// it off also ends what was allowed in LINE.
+    pub async fn set_yolo(&self, id: i64, on: bool) -> Result<(), Refused> {
+        if !self.db(move |store| store.set_yolo(id, on)).await? {
+            return Err(gone());
+        }
+        for broker in self.brokers() {
+            broker.yolo_changed(id, on).await?;
+        }
+        tracing::info!(agent = id, on, "the yolo mode was set");
+        Ok(())
+    }
+
     /// Keeps the files, the history and the sign-in.
     pub async fn remove_agent(&self, id: i64) -> Result<(), Refused> {
         match self.db(move |store| store.remove_agent(id)).await? {

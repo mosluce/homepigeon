@@ -27,11 +27,17 @@
 {% endfor %}
 </div>
 <div id="allowed-live" data-live>
-{% for account in accounts %}{% if account.yolo || !account.allowed.is_empty() %}
+{% for agent in yolo %}
 <section class="card">
-<h2>{% if accounts.len() > 1 %}「{{ account.name }}」{% endif %}{% if account.yolo %}yolo 模式開啟中{% else %}自動允許中{% endif %}</h2>
-{% if account.yolo %}<p>Agent 執行<strong>任何操作</strong>前都不會詢問，直到你關閉。每個操作都列在工作的紀錄裡。</p>
-{% else %}<p>你已從 LINE 允許<strong>{{ account.allowed }}</strong>，agent 執行前不會再詢問。每個操作都列在工作的紀錄裡。</p>{% endif %}
+<h2>「{{ agent.name }}」yolo 模式開啟中</h2>
+<p>這個 agent 執行<strong>任何操作</strong>前都不會詢問，直到你關閉。每個操作都列在工作的紀錄裡。</p>
+<form method="post" action="ask-again"><input type="hidden" name="agent" value="{{ agent.id }}"><button class="danger">恢復詢問</button></form>
+</section>
+{% endfor %}
+{% for account in accounts %}{% if !account.yolo && !account.allowed.is_empty() %}
+<section class="card">
+<h2>{% if accounts.len() > 1 %}「{{ account.name }}」{% endif %}自動允許中</h2>
+<p>你已從 LINE 允許<strong>{{ account.allowed }}</strong>，agent 執行前不會再詢問。每個操作都列在工作的紀錄裡。</p>
 <form method="post" action="ask-again"><input type="hidden" name="account" value="{{ account.id }}"><button class="danger">恢復詢問</button></form>
 </section>
 {% endif %}{% endfor %}

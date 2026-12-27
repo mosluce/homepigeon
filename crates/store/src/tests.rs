@@ -688,6 +688,37 @@ mod inbox {
     }
 
     #[test]
+    fn the_yolo_mode_allows_nothing_once_it_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut agents = Vec::new();
+        for name in ["a", "b"] {
+            store.add_agent(name, "claude", dir.path()).unwrap();
+            agents.push(store.agents().unwrap().pop().unwrap());
+        }
+        let (agent, other) = (agents[0].id, agents[1].id);
+        assert!(!agents[0].yolo);
+        store.choose_agent(&line(), agent, false).unwrap();
+        queue(&store, &["a"]);
+        let run = store.start_next_run(&line()).unwrap().unwrap().id;
+        store.add_approval(run, &request("1")).unwrap();
+        let add = |name: &str| store.add_granted(run, &request(name), Grant::Yolo).unwrap();
+        let grant = || {
+            store
+                .grant_pending(&ApprovalId::new("1"), Grant::Yolo)
+                .unwrap()
+        };
+
+        assert!(store.set_yolo(other, true).unwrap());
+        assert!(!add("2") && !grant());
+        assert!(store.set_yolo(agent, true).unwrap());
+        assert!(add("2") && grant());
+        assert!(store.set_yolo(agent, false).unwrap());
+        assert!(!add("3"));
+        assert!(!store.set_yolo(99, true).unwrap());
+    }
+
+    #[test]
     fn a_tap_counts_once() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();

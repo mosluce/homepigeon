@@ -255,6 +255,23 @@ impl Fixture {
         }
     }
 
+    fn agent_id(&self) -> i64 {
+        self.store.channel_agent(&self.id).unwrap().unwrap().id
+    }
+
+    fn is_yolo(&self) -> bool {
+        let agent = self.store.channel_agent(&self.id).unwrap();
+        agent.unwrap().yolo
+    }
+
+    /// For the agent that answers here.
+    async fn yolo(&self, on: bool) {
+        let agent = self.agent_id();
+        assert!(self.store.set_yolo(agent, on).unwrap());
+        let broker = self.broker.as_ref().unwrap();
+        broker.yolo_changed(agent, on).await.unwrap();
+    }
+
     async fn choose(&self, agent: i64) -> Choice {
         let broker = self.broker.as_ref().unwrap();
         broker.choose_agent(agent, true).await.unwrap()

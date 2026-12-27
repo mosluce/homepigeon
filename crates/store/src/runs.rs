@@ -68,7 +68,7 @@ impl Store {
                 "SELECT runs.id, runs.channel_id, runs.chat_id, events.body,
                         sessions.session_id, sessions.working_dir,
                         agents.id, agents.name, agents.kind, agents.working_dir,
-                        channel_agents.stopped_runs
+                        channel_agents.stopped_runs, agents.yolo
                  FROM runs
                  JOIN events ON events.id = runs.event_id
                  LEFT JOIN sessions ON sessions.channel_id = runs.channel_id
@@ -99,6 +99,7 @@ impl Store {
                                 name: row.get(7)?,
                                 kind: row.get(8)?,
                                 working_dir: PathBuf::from(row.get::<_, String>(9)?),
+                                yolo: row.get(11)?,
                             }),
                             None => None,
                         },

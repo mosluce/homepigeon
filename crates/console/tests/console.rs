@@ -1131,34 +1131,38 @@ async fn the_yolo_mode_is_off_until_it_is_checked() {
         field.split_once('>').unwrap().0.contains(" checked")
     };
     f.set_up().await;
-    assert!(!checked(&f.page("settings").await));
+    const FIRST: &str = "agent?agent=1";
+    assert!(!checked(&f.page(FIRST).await));
 
     f.say("me", "please").await;
     f.wait_for("status", "允許這一次").await;
-    let page = f.act_in("yolo", &[("yolo", "on")]).await;
+    let page = f.act("yolo", &[("agent", "1"), ("yolo", "on")]).await;
     assert!(checked(&page) && page.contains("已開啟 yolo 模式"));
     let page = f.wait_for("run?id=1", "please (ran)").await;
     assert!(page.contains("自動允許（yolo 模式）"));
     assert!(f.page("status").await.contains("yolo 模式開啟中"));
+    assert!(f.page("settings").await.contains("yolo 模式開啟中"));
     f.say("me", "again").await;
     f.wait_for("run?id=2", "again (ran)").await;
 
-    // Another account does not get it.
+    // It comes with the agent, which is said where one is chosen.
+    let page = f.page("add-account").await;
+    assert!(page.contains("yolo 模式開啟中，執行操作前不會詢問。"));
     f.link_second("1").await;
-    let second = f.id(&f.second).await;
-    assert!(!checked(&f.page(&format!("account?id={second}")).await));
     let page = f.page("status").await;
-    assert!(page.contains("Pigeon") && page.contains("」yolo 模式開啟中"));
     assert_eq!(page.matches("ask-again").count(), 1);
     f.act_for(&f.second, "ask-again", &[]).await;
     assert!(f.page("status").await.contains("yolo 模式開啟中"));
 
-    let page = f.act_in("ask-again", &[]).await;
+    let page = f.act("ask-again", &[("agent", "1")]).await;
     assert!(page.contains("已恢復詢問") && !page.contains("yolo 模式開啟中"));
-    let first = f.id(&f.line).await;
-    assert!(!checked(&f.page(&format!("account?id={first}")).await));
-    assert!(checked(&f.act_in("yolo", &[("yolo", "on")]).await));
-    assert!(!checked(&f.act_in("yolo", &[]).await));
+    assert!(!checked(&f.page(FIRST).await));
+    let on = f.act("yolo", &[("agent", "1"), ("yolo", "on")]).await;
+    assert!(checked(&on));
+    let off = f.act("yolo", &[("agent", "1")]).await;
+    assert!(!checked(&off) && off.contains("已關閉 yolo 模式"));
+    let page = f.act("yolo", &[("agent", "99"), ("yolo", "on")]).await;
+    assert!(page.contains("這個 agent 已經不存在。"));
     f.say("me", "more").await;
     f.wait_for("status", "允許這一次").await;
 }
@@ -1939,7 +1943,6 @@ async fn the_settings_show_everything_before_anything_is_unfolded() {
         "已配對一個 LINE 帳號",
         "圖文選單</strong>",
         "主動通知</strong>",
-        "yolo 模式</strong>",
         "移除官方帳號</strong>",
         "新增官方帳號</a>",
     ] {

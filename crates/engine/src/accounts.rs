@@ -117,6 +117,10 @@ impl LineOverview {
         }
         Ok(Self {
             working_dir_exists: agent.as_ref().is_some_and(agents::dir_exists),
+            allowed: Allowed {
+                yolo: agent.as_ref().is_some_and(|agent| agent.yolo),
+                ..Allowed::default()
+            },
             agent,
             same_dir,
             state: LineState::Starting,
@@ -128,10 +132,6 @@ impl LineOverview {
             push: Push::from_setting(store.note(id, Note::Push)?.as_deref()),
             push_quota_exhausted: store.note(id, Note::PushQuotaExhausted)?.is_some(),
             queued: store.workload(id)?.queued,
-            allowed: Allowed {
-                yolo: store.yolo(id)?,
-                ..Allowed::default()
-            },
             account,
         })
     }
@@ -403,33 +403,12 @@ impl Engine {
         Ok(())
     }
 
-    /// Whether the agent may do everything in this account without asking,
-    /// until this is turned off or the owner of the account changes.
-    pub async fn set_yolo(&self, id: &ChannelId, on: bool) -> Result<(), Refused> {
-        let account = self.account(id)?;
-        match account.broker() {
-            Some(broker) => broker.set_yolo(on).await?,
-            None => {
-                let id = id.clone();
-                self.db(move |store| store.set_yolo(&id, on)).await?;
-            }
-        }
-        tracing::info!(account = id.as_str(), on, "the yolo mode was set");
-        Ok(())
-    }
-
-    /// Asks again for everything in this account. Returns `false` if that was
-    /// so already.
+    /// Ends what was allowed in LINE. Returns `false` if there was nothing.
     pub async fn ask_again(&self, id: &ChannelId) -> Result<bool, Refused> {
-        if let Some(broker) = self.account(id)?.broker() {
-            return Ok(broker.ask_again().await?);
-        }
-        let key = id.clone();
-        let yolo = self.db(move |store| store.yolo(&key)).await?;
-        if yolo {
-            self.set_yolo(id, false).await?;
-        }
-        Ok(yolo)
+        Ok(match self.account(id)?.broker() {
+            Some(broker) => broker.ask_again().await,
+            None => false,
+        })
     }
 
     /// The owner agrees that LINE stops sending messages of this account to

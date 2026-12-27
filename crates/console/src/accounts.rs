@@ -485,35 +485,12 @@ pub async fn push(
 }
 
 #[derive(Deserialize)]
-pub struct YoloForm {
-    #[serde(default)]
-    account: String,
-    /// A box that is not checked is not sent.
-    #[serde(default)]
-    yolo: Option<String>,
-}
-
-pub async fn yolo(
-    State(shared): Console,
-    Extension(session): Session,
-    Form(form): Form<YoloForm>,
-) -> Response {
-    let id = ChannelId::new(form.account);
-    let on = form.yolo.is_some();
-    let result = shared.engine.set_yolo(&id, on).await.map(|()| {
-        if on {
-            "已開啟 yolo 模式，agent 執行操作前不會再詢問。"
-        } else {
-            "已關閉 yolo 模式，之後的操作會先問你。"
-        }
-    });
-    finish_account(&shared, &session, "yolo", result, &id).await
-}
-
-#[derive(Deserialize)]
 pub struct AskAgainForm {
     #[serde(default)]
     account: String,
+    /// Set to turn off its yolo mode instead.
+    #[serde(default)]
+    agent: Option<i64>,
 }
 
 pub async fn ask_again(
@@ -521,8 +498,14 @@ pub async fn ask_again(
     Extension(session): Session,
     Form(form): Form<AskAgainForm>,
 ) -> Response {
-    let id = ChannelId::new(form.account);
-    let result = shared.engine.ask_again(&id).await.map(|ended| {
+    let ended = match form.agent {
+        Some(agent) => shared.engine.set_yolo(agent, false).await.map(|()| true),
+        None => {
+            let id = ChannelId::new(form.account);
+            shared.engine.ask_again(&id).await
+        }
+    };
+    let result = ended.map(|ended| {
         if ended {
             "已恢復詢問。執行中的工作會繼續，下一個操作會先問你。"
         } else {

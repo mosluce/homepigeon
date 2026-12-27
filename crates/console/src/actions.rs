@@ -314,6 +314,37 @@ pub async fn remove_agent(
 }
 
 #[derive(Deserialize)]
+pub struct YoloForm {
+    #[serde(default)]
+    agent: i64,
+    /// A box that is not checked is not sent.
+    #[serde(default)]
+    yolo: Option<String>,
+}
+
+pub async fn yolo(
+    State(shared): Console,
+    Extension(session): Session,
+    Form(form): Form<YoloForm>,
+) -> Response {
+    let on = form.yolo.is_some();
+    let result = shared.engine.set_yolo(form.agent, on).await;
+    let page = match result {
+        Ok(()) => format!("agent?agent={}#yolo", form.agent),
+        Err(_) => "settings".into(),
+    };
+    let item = if result.is_ok() { "yolo" } else { "" };
+    let result = result.map(|()| {
+        if on {
+            "已開啟 yolo 模式，這個 agent 執行操作前不會再詢問。"
+        } else {
+            "已關閉 yolo 模式，之後的操作會先問你。"
+        }
+    });
+    finish(&shared, &session, item, result, Typed::default(), &page)
+}
+
+#[derive(Deserialize)]
 pub struct NewFolderForm {
     parent: String,
     folder: String,

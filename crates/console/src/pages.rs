@@ -424,6 +424,8 @@ struct StatusPage {
     routes: Vec<Route>,
     parts: Vec<Part>,
     accounts: Vec<AccountView>,
+    /// Agents that do not ask.
+    yolo: Vec<AgentProfile>,
     unfinished: bool,
     running: Vec<RunView>,
     approvals: Vec<ApprovalView>,
@@ -657,6 +659,7 @@ pub async fn status(
         routes: routes(&o),
         parts: shared_parts(&o),
         accounts: account_views(&o),
+        yolo: o.agents.iter().filter(|a| a.yolo).cloned().collect(),
         unfinished: o.in_setup(),
         running: o.running.iter().map(RunView::new).collect(),
         approvals: o

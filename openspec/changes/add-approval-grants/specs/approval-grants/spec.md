@@ -66,7 +66,7 @@
 - **THEN** 工作停止，且所有自動允許結束
 
 ### Requirement: yolo 模式
-系統 SHALL 為每個官方帳號提供 yolo 模式，開啟時自動允許從該帳號觸發的所有權限請求，包含已在等待的請求。它 MUST 預設關閉，MUST 只能在 console 開啟或關閉，且 SHALL 維持到擁有者關閉為止。解除或更換該帳號的擁有者 MUST 關閉它。需要擁有者回答的提問 MUST NOT 自動允許。
+系統 SHALL 為每個 agent 提供 yolo 模式，開啟時自動允許該 agent 的所有權限請求，不論工作從哪裡來，包含已在等待的請求。它 MUST 預設關閉，MUST 只能在 console 開啟或關閉，且 SHALL 維持到擁有者關閉為止。解除或更換一個官方帳號的擁有者，或移除該帳號，MUST 關閉回覆它的 agent 的 yolo 模式。關閉 yolo 模式 MUST 一併結束該 agent 的自動允許。選擇回覆的 agent 時，console SHALL 標明哪些 agent 開啟了它。需要擁有者回答的提問 MUST NOT 自動允許。
 
 #### Scenario: 預設
 - **WHEN** 擁有者安裝或升級後沒有開啟 yolo 模式
@@ -77,20 +77,24 @@
 - **THEN** 該請求被允許，之後的請求也不再詢問
 
 #### Scenario: 重新啟動、更換目錄或 /stop
-- **WHEN** yolo 模式開啟時，homepigeon 重新啟動、工作目錄或 agent 更換，或擁有者傳送 `/stop`
+- **WHEN** yolo 模式開啟時，homepigeon 重新啟動、agent 的工作目錄更換，或擁有者傳送 `/stop`
 - **THEN** yolo 模式仍然開啟
 
 #### Scenario: 關閉
 - **WHEN** 工作執行期間擁有者關閉 yolo 模式
 - **THEN** 工作繼續執行，下一個請求恢復詢問
 
-#### Scenario: 新增另一個官方帳號
-- **WHEN** 一個官方帳號開啟了 yolo 模式，擁有者再連結另一個
-- **THEN** 新帳號的 yolo 模式為關閉
+#### Scenario: 多個 agent
+- **WHEN** 一個 agent 開啟了 yolo 模式，另一個 agent 提出請求，或擁有者新增 agent
+- **THEN** 另一個與新增的 agent 仍會詢問
+
+#### Scenario: 同一個 agent 回覆多個官方帳號
+- **WHEN** 開啟 yolo 模式的 agent 回覆兩個官方帳號
+- **THEN** 從兩個帳號觸發的請求都自動允許，關閉後都恢復詢問
 
 #### Scenario: 解除配對後重新配對
 - **WHEN** yolo 模式開啟時解除配對，之後有帳號完成配對
-- **THEN** yolo 模式為關閉
+- **THEN** 回覆該帳號的 agent 的 yolo 模式為關閉
 
 ### Requirement: 自動允許的操作可以追查
 系統 SHALL 記錄每個自動允許（包含 yolo 模式）的操作的工具、輸入與依據的範圍，並與擁有者親自決定的區分。工作結果 MUST 註明自動允許的操作數，`/status` MUST 顯示目前的範圍與剩餘時間。

@@ -127,7 +127,7 @@ fn router(shared: Arc<Shared>, shutdown: CancellationToken) -> Router {
         .route("/remove-account", post(accounts::remove))
         .route("/autostart", post(actions::autostart))
         .route("/decide", post(actions::decide))
-        .route("/yolo", post(accounts::yolo))
+        .route("/yolo", post(actions::yolo))
         .route("/ask-again", post(accounts::ask_again))
         .route("/stop", post(actions::stop))
         .route("/erase-history", post(actions::erase_history));

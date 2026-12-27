@@ -8,7 +8,7 @@ use homepigeon_core::{
     channel::{ChannelId, ChatId},
     sensitive::Sensitive,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 use crate::{Result, Store, events::mark_handled, runs::is_running, unix_millis};
 
@@ -45,25 +45,15 @@ pub struct PendingApproval {
 }
 
 impl Store {
-    /// Whether everything in the channel is allowed without asking.
-    pub fn yolo(&self, channel: &ChannelId) -> Result<bool> {
-        let on = self
-            .connection()
-            .query_row(
-                "SELECT yolo FROM line_accounts WHERE channel_id = ?1 AND removed_at IS NULL",
-                [channel.as_str()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(on.unwrap_or(false))
-    }
-
-    pub fn set_yolo(&self, channel: &ChannelId, on: bool) -> Result<()> {
-        self.connection().execute(
-            "UPDATE line_accounts SET yolo = ?2 WHERE channel_id = ?1 AND removed_at IS NULL",
-            params![channel.as_str(), on],
+    /// Lets the agent do everything without asking, or no longer. Returns
+    /// `false` if there is no such agent. Once it is off, nothing more is
+    /// allowed as [`Grant::Yolo`].
+    pub fn set_yolo(&self, agent: i64, on: bool) -> Result<bool> {
+        let changed = self.connection().execute(
+            "UPDATE agents SET yolo = ?2 WHERE id = ?1",
+            params![agent, on],
         )?;
-        Ok(())
+        Ok(changed > 0)
     }
 
     /// Returns whether the owner can be asked. They cannot if the run ended.
@@ -89,13 +79,15 @@ impl Store {
     }
 
     /// Adds a request that is allowed without asking. Returns `false` if the
-    /// run ended, and then it is not allowed.
+    /// run ended, or the yolo mode of its agent is off and `grant` needs it.
+    /// Then it is not allowed.
     pub fn add_granted(&self, run: i64, request: &ApprovalRequest, grant: Grant) -> Result<bool> {
         // One statement, so that it never shows up as pending.
         let added = self.connection().execute(
             "INSERT INTO approvals (id, run_id, tool, input, state, granted, created_at, decided_at)
              SELECT ?1, id, ?3, ?4, 'allowed', ?5, ?6, ?6
-             FROM runs WHERE id = ?2 AND state = 'running'",
+             FROM runs WHERE id = ?2 AND state = 'running'
+                 AND (?5 <> 'yolo' OR agent_id IN (SELECT id FROM agents WHERE yolo))",
             params![
                 request.id.as_str(),
                 run,
@@ -109,11 +101,13 @@ impl Store {
     }
 
     /// Allows a request that waits. Returns `false` if it was already decided,
-    /// which then stands.
+    /// which then stands, or the yolo mode is off and `grant` needs it.
     pub fn grant_pending(&self, id: &ApprovalId, grant: Grant) -> Result<bool> {
         let granted = self.connection().execute(
             "UPDATE approvals SET state = 'allowed', granted = ?2, decided_at = ?3
-             WHERE id = ?1 AND state = 'pending'",
+             WHERE id = ?1 AND state = 'pending'
+                 AND (?2 <> 'yolo' OR run_id IN (SELECT runs.id FROM runs
+                      JOIN agents ON agents.id = runs.agent_id WHERE agents.yolo))",
             params![id.as_str(), grant.as_str(), unix_millis(SystemTime::now())],
         )?;
         Ok(granted > 0)

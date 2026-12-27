@@ -1,9 +1,11 @@
 //! What the owner of a channel allowed there beyond a single request.
 //!
 //! What they allowed in the channel is only in memory, so that a restart asks
-//! again. Only the yolo mode, which they turn on in the console, is a setting
-//! and stays. Checking a grant and saving what it allows happen under
-//! one lock: once [`Grants::revoke`] returned, nothing more is allowed.
+//! again. Checking a grant and saving what it allows happen under one lock:
+//! once [`Grants::revoke`] returned, nothing more is allowed.
+//!
+//! The yolo mode is a setting of an agent, which can answer in several
+//! channels. The store itself checks it while it saves what that allows.
 
 use std::{
     path::PathBuf,
@@ -128,10 +130,11 @@ impl State {
 
     /// Right away, so that they are not shown to the owner any more.
     async fn allow_waiting(&mut self, store: &Arc<Store>, grant: Grant) -> Result<(), StoreError> {
-        let Some(run) = &mut self.run else {
+        let Some(run) = &self.run else {
             return Ok(());
         };
-        let waiting = std::mem::take(&mut run.waiting);
+        // Those that were decided in the meantime stay as they are.
+        let waiting = run.waiting.clone();
         blocking(store, move |store| {
             for id in &waiting {
                 store.grant_pending(id, grant)?;
@@ -202,9 +205,9 @@ impl Grants {
         let mut state = self.state.lock().await;
         state.refresh(self.length);
         let channel = self.channel.clone();
-        let yolo = blocking(store, move |store| store.yolo(&channel)).await?;
+        let agent = blocking(store, move |store| store.channel_agent(&channel)).await?;
         Ok(Allowed {
-            yolo,
+            yolo: agent.is_some_and(|agent| agent.yolo),
             run: state.run.as_ref().is_some_and(|run| run.granted),
             hour: state
                 .hour
@@ -213,13 +216,23 @@ impl Grants {
         })
     }
 
-    /// Once this returned with `false`, nothing more is allowed by it.
-    pub async fn set_yolo(&self, store: &Arc<Store>, on: bool) -> Result<(), StoreError> {
+    /// The yolo mode of the agent was turned on, or off. The store already
+    /// knows, so this is about what waits, or what else it may do: whoever
+    /// turns it off wants to be asked again.
+    pub async fn yolo_changed(
+        &self,
+        store: &Arc<Store>,
+        agent: i64,
+        on: bool,
+    ) -> Result<(), StoreError> {
         let mut state = self.state.lock().await;
-        let channel = self.channel.clone();
-        blocking(store, move |store| store.set_yolo(&channel, on)).await?;
-        if on {
+        let place = state.run.as_ref().and_then(|run| run.place.as_ref());
+        let works = place.is_some_and(|place| place.agent == agent);
+        if on && works {
             state.allow_waiting(store, Grant::Yolo).await?;
+        }
+        if !on && (works || state.hour.as_ref().is_some_and(|h| h.place.agent == agent)) {
+            state.revoke();
         }
         Ok(())
     }
@@ -270,17 +283,17 @@ impl Grants {
         let mut state = self.state.lock().await;
         state.refresh(self.length);
         let grant = state.covers(run);
-        let (saved, channel) = (request.clone(), self.channel.clone());
+        let saved = request.clone();
         let (grant, added) = blocking(store, move |store| {
-            let grant = match grant {
-                None if store.yolo(&channel)? => Some(Grant::Yolo),
-                grant => grant,
-            };
-            let added = match grant {
-                Some(grant) => store.add_granted(run, &saved, grant),
-                None => store.add_approval(run, &saved),
-            };
-            Ok((grant, added?))
+            if let Some(grant) = grant {
+                return Ok((Some(grant), store.add_granted(run, &saved, grant)?));
+            }
+            // If it is turned on right after this, the request is still in
+            // time for `yolo_changed`, which waits for the lock.
+            if store.add_granted(run, &saved, Grant::Yolo)? {
+                return Ok((Some(Grant::Yolo), true));
+            }
+            Ok((None, store.add_approval(run, &saved)?))
         })
         .await?;
         Ok(match grant {

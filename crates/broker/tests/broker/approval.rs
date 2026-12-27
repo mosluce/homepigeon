@@ -418,10 +418,10 @@ async fn asking_again_does_not_end_the_run() {
     f.say("ask one two").await;
     f.sees(&[&asks("one")]).await;
     let broker = f.broker.as_ref().unwrap();
-    assert!(!broker.ask_again().await.unwrap());
+    assert!(!broker.ask_again().await);
     f.act(f.button(HOUR)).await;
     let since = Instant::now();
-    while !broker.ask_again().await.unwrap() {
+    while !broker.ask_again().await {
         assert!(since.elapsed() < Duration::from_secs(5));
         tokio::task::yield_now().await;
     }
@@ -481,7 +481,7 @@ async fn nothing_is_allowed_after_asking_again() {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         // While it asks for the next one.
-        assert!(f.broker.as_ref().unwrap().ask_again().await.unwrap());
+        assert!(f.broker.as_ref().unwrap().ask_again().await);
         let after = granted();
         f.asked(1).await;
         assert_eq!(granted(), after);
@@ -529,7 +529,7 @@ async fn the_yolo_mode_asks_nothing_until_it_is_turned_off() {
     // Off at first. Turning it on also answers what already waits.
     f.say("ask one two").await;
     f.asked(2).await;
-    f.broker.as_ref().unwrap().set_yolo(true).await.unwrap();
+    f.yolo(true).await;
     f.idle().await;
     assert_eq!(f.decisions(), [Decision::Allow, Decision::Allow]);
     assert_eq!(f.store.granted_in(1).unwrap(), 2);
@@ -551,12 +551,12 @@ async fn the_yolo_mode_asks_nothing_until_it_is_turned_off() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 
-    f.broker.as_ref().unwrap().set_yolo(false).await.unwrap();
+    f.yolo(false).await;
     assert!(f.has_to_ask().await);
     f.idle().await;
 
     // The next owner does not inherit it.
-    f.broker.as_ref().unwrap().set_yolo(true).await.unwrap();
+    f.yolo(true).await;
     f.gatekeeper.unpair().unwrap();
     f.pair("me").await;
     assert!(f.has_to_ask().await);
@@ -565,7 +565,7 @@ async fn the_yolo_mode_asks_nothing_until_it_is_turned_off() {
 #[tokio::test]
 async fn the_yolo_mode_does_not_answer_questions() {
     let f = Fixture::new().await;
-    f.broker.as_ref().unwrap().set_yolo(true).await.unwrap();
+    f.yolo(true).await;
     f.say("question red?").await;
     f.asked(1).await;
 }
@@ -582,10 +582,10 @@ async fn what_is_allowed_in_one_account_is_not_in_another() {
     assert!(!f.has_to_ask().await);
     f.idle().await;
 
-    g.broker.as_ref().unwrap().set_yolo(true).await.unwrap();
+    g.yolo(true).await;
     assert!(!g.has_to_ask().await);
     g.idle().await;
-    assert!(f.broker.as_ref().unwrap().ask_again().await.unwrap());
+    assert!(f.broker.as_ref().unwrap().ask_again().await);
     assert!(f.has_to_ask().await);
     f.idle().await;
     assert!(!g.has_to_ask().await);
@@ -593,7 +593,44 @@ async fn what_is_allowed_in_one_account_is_not_in_another() {
 
     // Another owner of one account changes nothing in the other.
     f.gatekeeper.unpair().unwrap();
-    assert!(f.store.yolo(&g.id).unwrap());
+    assert!(g.is_yolo());
     g.gatekeeper.unpair().unwrap();
-    assert!(!f.store.yolo(&g.id).unwrap());
+    assert!(!g.is_yolo());
+}
+
+#[tokio::test]
+async fn the_yolo_mode_belongs_to_the_agent_wherever_it_answers() {
+    let f = Fixture::new().await;
+    let g = f.beside("second", "乙").await;
+    let (first, second) = (f.agent_id(), g.agent_id());
+    f.yolo(true).await;
+    assert!(!f.has_to_ask().await);
+    f.idle().await;
+    assert!(g.has_to_ask().await);
+    g.idle().await;
+
+    // The other account gets it with the agent, and loses it with that.
+    g.choose(first).await;
+    assert!(!g.has_to_ask().await);
+    g.idle().await;
+    g.choose(second).await;
+    assert!(g.has_to_ask().await);
+    g.idle().await;
+
+    // Turning it off is about both, and also ends the hour behind it.
+    f.yolo(false).await;
+    f.allow_hour().await;
+    f.idle().await;
+    g.choose(first).await;
+    f.yolo(true).await;
+    f.yolo(false).await;
+    g.broker
+        .as_ref()
+        .unwrap()
+        .yolo_changed(first, false)
+        .await
+        .unwrap();
+    assert!(f.has_to_ask().await);
+    f.idle().await;
+    assert!(g.has_to_ask().await);
 }

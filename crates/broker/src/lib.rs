@@ -222,21 +222,17 @@ impl Broker {
         self.grants.allowed(&self.store).await
     }
 
-    /// Allows everything until it is turned off, or no longer does.
-    pub async fn set_yolo(&self, on: bool) -> Result<(), StoreError> {
-        self.grants.set_yolo(&self.store, on).await?;
+    /// Call after the yolo mode of an agent was turned on or off.
+    pub async fn yolo_changed(&self, agent: i64, on: bool) -> Result<(), StoreError> {
+        self.grants.yolo_changed(&self.store, agent, on).await?;
         self.decided.send_replace(());
         Ok(())
     }
 
-    /// Ends what was allowed in the channel, and the yolo mode, but not the
-    /// run. Returns `false` if there was nothing to end.
-    pub async fn ask_again(&self) -> Result<bool, StoreError> {
-        let yolo = self.allowed().await?.yolo;
-        if yolo {
-            self.set_yolo(false).await?;
-        }
-        Ok(self.grants.revoke().await || yolo)
+    /// Ends what was allowed in the channel, but not the run. Returns `false`
+    /// if there was nothing to end.
+    pub async fn ask_again(&self) -> bool {
+        self.grants.revoke().await
     }
 
     /// Call after an agent was changed, for example to another directory.
@@ -312,9 +308,7 @@ impl Broker {
                             }
                             return Ok(());
                         }
-                        None if revoked && !self.in_channel(Store::yolo).await? => {
-                            text::ASKING_AGAIN.into()
-                        }
+                        None if revoked && !self.allowed().await?.yolo => text::ASKING_AGAIN.into(),
                         None => text::NOTHING_TO_STOP.into(),
                     }
                 }
