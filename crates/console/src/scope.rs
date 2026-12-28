@@ -181,6 +181,11 @@ impl Request {
             Ok(o) => o,
             Err(error) => return Failed::from(error).into_response(),
         };
+        // With the yolo mode, nothing is asked after this either.
+        let ends_hour = o.accounts.iter().any(|line| {
+            let answers = |agent: &AgentProfile| agent.id == self.agent && !agent.yolo;
+            line.agent.as_ref().is_some_and(answers) && line.allowed.hour.is_some()
+        });
         let agent = o.agents.into_iter().find(|agent| agent.id == self.agent);
         let Some(agent) = agent else {
             let error = Refused::Invalid("這個 agent 已經不存在。".into());
@@ -217,6 +222,7 @@ impl Request {
             .change_scope(self.agent, self.change, self.consent)
             .await;
         let done = self.done;
+        let is_changed = matches!(changed, Ok(Choice::Changed(_)));
         let result = match changed {
             Ok(Choice::WouldStop(runs)) => return confirm(agent, runs),
             Ok(Choice::Gone) => Err(Refused::Invalid("這個 agent 已經不存在。".into())),
@@ -231,6 +237,13 @@ impl Request {
             )),
             Err(error) => Err(error),
         };
+        let result = result.map(|text| {
+            if is_changed && ends_hour {
+                format!("{text}先前的「1 小時內都允許」已結束，之後的操作會再詢問你。")
+            } else {
+                text
+            }
+        });
         back(shared, session, self.agent, result, self.typed)
     }
 }

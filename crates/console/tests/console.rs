@@ -2426,7 +2426,15 @@ async fn any_change_ends_the_hour_but_not_the_yolo_mode() {
     f.say("me", "ask-2").await;
     f.wait_for("run?id=2", "ask-2 (ran)").await;
     assert_eq!(agent.last().1, Some(vec![]));
-    f.folder("add", &root.join("docs")).await;
+    const ENDED: &str = "先前的「1 小時內都允許」已結束";
+    let page = f.folder("add", &root.join("gone")).await;
+    assert!(!page.contains(ENDED));
+    let page = f.folder("add", &root.join("docs")).await;
+    assert!(page.contains(ENDED));
+    // There is nothing left to end.
+    let page = f.folder("open", &root.join("docs")).await;
+    assert!(!page.contains(ENDED));
+    f.folder("close", &root.join("docs")).await;
     assert!(!f.page("status").await.contains("ask-again"));
     f.say("me", "ask-3").await;
     f.wait_for("status", "允許這一次").await;
