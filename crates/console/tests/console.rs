@@ -1384,6 +1384,10 @@ async fn a_problem_that_can_wait_stops_the_check_until_it_is_skipped() {
     let page = f.wait_for("setup", "value=\"skip\"").await;
     assert!(page.contains("金鑰儲存區") && !page.contains("連線到 LINE"));
     assert!(!page.contains("value=\"continue\""));
+    // Only Linux may have no keychain at all, and then the owner has a choice.
+    let no_keychain = cfg!(target_os = "linux");
+    assert_eq!(page.contains("可以先略過。填寫 LINE 憑證時"), no_keychain);
+    assert_eq!(page.contains("請選擇允許"), !no_keychain);
     // It is still there.
     f.act("environment", &[("action", "check")]).await;
     f.wait_for("setup", "value=\"skip\"").await;
