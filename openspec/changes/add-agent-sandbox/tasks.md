@@ -15,8 +15,8 @@
 ## 3. 沙箱
 
 - [x] 3.1 新的 `sandbox` crate：與平台無關的範圍，「一定拒絕」優先於其他項目；以單元測試確認含空格、引號、括號與中文的路徑不會改變規則
-- [ ] 3.2 macOS 的 `sandbox-exec`；在 macOS CI 以真正的 process 測試允許、唯讀、拒絕、symlink、hard link、子程序與 1.2 的繞出途徑
-- [ ] 3.3 Linux 的 `bwrap`；在 Ubuntu CI 進行相同的測試，並測試沒有安裝時的結果
+- [x] 3.2 macOS 的 `sandbox-exec`；在 macOS CI 以真正的 process 測試允許、唯讀、拒絕、symlink、hard link、子程序與 1.2 的繞出途徑
+- [x] 3.3 Linux 的 `bwrap`；在 Ubuntu CI 進行相同的測試，並測試沒有安裝時的結果
 - [ ] 3.4 Windows 回報不支援；在 Windows CI 確認 agent 仍以原本的方式執行
 - [x] 3.5 實際測試沙箱的方法；測試規則失效時回報失敗，而不是通過
 - [x] 3.6 在 macOS 與 Linux 測試停止與逾時仍會結束沙箱內的所有 process
@@ -40,7 +40,7 @@
 - [ ] 6.1 Agent 頁面的沙箱開關與共享資料夾，錯誤顯示在該欄位旁；測試沒有 JavaScript 時也能使用
 - [ ] 6.2 Agent 清單與狀態頁標示「沒有沙箱」與原因；測試支援、不支援、缺少 bubblewrap 與既有 agent 的顯示
 - [ ] 6.3 引導設定建立的第一個 agent 預設使用沙箱；測試不支援的平台仍可完成設定
-- [ ] 6.4 更新 `docs/security.md`、`docs/install.md` 與 `CHANGELOG.md`，寫明不限制網路、自動允許與 yolo 模式不會放寬沙箱、共用平台設定、Keychain 與檔名可能看得到
+- [x] 6.4 更新 `docs/security.md`、`docs/install.md` 與 `CHANGELOG.md`，寫明不限制網路、自動允許與 yolo 模式不會放寬沙箱、共用平台設定、Keychain 與檔名可能看得到
 
 ## 7. 驗證
 

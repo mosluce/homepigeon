@@ -9,7 +9,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use homepigeon_core::{agent::ApprovalId, sensitive::Sensitive};
-use homepigeon_engine::{AgentKind, Field, PublicKind, Refused};
+use homepigeon_engine::{AgentKind, AgentReport, Field, PublicKind, Refused};
 use serde::Deserialize;
 
 use crate::{
@@ -34,6 +34,17 @@ pub struct Typed {
 impl From<String> for Typed {
     fn from(input: String) -> Self {
         Self {
+            input,
+            ..Self::default()
+        }
+    }
+}
+
+impl Typed {
+    /// `field` is the only input that can be wrong.
+    pub fn of(field: &'static str, input: String) -> Self {
+        Self {
+            field,
             input,
             ..Self::default()
         }
@@ -245,6 +256,9 @@ pub struct WorkingDirForm {
     path: String,
     #[serde(flatten)]
     target: Target,
+    /// `on` or `off`, only for a new agent that can use it.
+    #[serde(default)]
+    sandbox: String,
     /// The risk was shown and accepted.
     #[serde(default)]
     confirmed: Option<String>,
@@ -258,23 +272,32 @@ pub async fn working_dir(
 ) -> Response {
     let (engine, target) = (&shared.engine, &form.target);
     let which = target.which();
+    let sandbox = match form.sandbox.as_str() {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    };
     let result = match which {
         Ok(which) => match engine.inspect_agent(which, &target.name, &form.path).await {
-            Ok((kind, Some(report))) if form.confirmed.is_none() => {
-                return pages::confirm_working_dir(kind, &report, form.target);
+            Ok(AgentReport {
+                kind,
+                dir: Some(dir),
+                sandbox,
+            }) if form.confirmed.is_none() => {
+                return pages::confirm_working_dir(kind, &dir, sandbox, form.target);
             }
-            Ok(_) => engine.save_agent(which, &target.name, &form.path).await,
+            Ok(_) => {
+                engine
+                    .save_agent(which, &target.name, &form.path, sandbox)
+                    .await
+            }
             Err(error) => Err(error),
         },
         Err(error) => Err(error),
     };
     if target.is_first() {
         let result = result.map(|()| "已設定工作目錄。");
-        let typed = Typed {
-            input: form.path,
-            field: "path",
-            ..Typed::default()
-        };
+        let typed = Typed::of("path", form.path);
         return finish_setting(&shared, &session, "working-dir", result, typed).await;
     }
     let page = match &result {

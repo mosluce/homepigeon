@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% import "macros.html" as macros %}
+{% block title %}更改沙箱{% endblock %}
+{% block nav %}{% call macros::nav("") %}{% endcall %}{% endblock %}
+{% block content %}
+{% if off %}<h1>關閉「{{ agent.name }}」的沙箱？</h1>
+<div class="warning">
+<p><strong>關閉後，這個 agent 可能讀得到這台電腦上你能讀取的所有檔案</strong>，包括其他 agent 的工作目錄。</p>
+{% if agent.yolo %}<p><strong>它的 yolo 模式也開啟中。</strong>兩者加起來，它可以不經詢問讀寫這台電腦上的檔案、執行指令與傳送資料。</p>{% endif %}
+<ul>
+<li>從下一個工作開始生效，執行中的工作與對話不會中斷。</li>
+<li>共享資料夾的設定會保留，再次開啟沙箱時繼續使用。</li>
+</ul></div>
+{% else %}<h1>更改「{{ agent.name }}」看得到的範圍？</h1>
+<div class="warning">
+<p><strong>「{{ agent.name }}」還有 {{ runs }} 個工作沒有完成，更改後會全部停止。</strong></p>
+<ul>
+<li>執行中的工作會中斷，可能留下只改到一半的檔案。排隊中的工作不會執行。</li>
+<li>等待你決定的權限請求會失效。</li>
+<li>它回覆的每個官方帳號，下一則訊息都會開始新的對話。</li>
+<li>已經完成、還沒查看的結果會保留。</li>
+</ul></div>
+{% endif %}<form method="post" action="{{ action }}"><input type="hidden" name="agent" value="{{ agent.id }}">
+{% for (name, value) in fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}<input type="hidden" name="confirmed" value="yes">
+<div class="row"><button class="danger">{% if off %}關閉沙箱{% else %}停止並更改{% endif %}</button> <a href="agent?agent={{ agent.id }}#sandbox">取消</a></div></form>
+{% endblock %}

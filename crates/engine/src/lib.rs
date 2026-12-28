@@ -45,12 +45,13 @@ use tokio_util::sync::CancellationToken;
 use crate::{accounts::Account, platform::Programs};
 pub use crate::{
     accounts::{LineOverview, LineState},
-    agents::Which,
+    agents::{AgentReport, Offer, Which},
     environment::{Environment, Finding, Item},
     folders::{Folder, Folders},
     overview::{Overview, Step},
     platform::{AgentKind, AgentState, Platform},
     public::{Download, PublicKind, PublicSettings, PublicState},
+    scope::ScopeChange,
     settings::DirReport,
 };
 
@@ -131,6 +132,8 @@ pub struct Engine {
     /// Signals that the public address changed, or the port behind it.
     public_settings: watch::Sender<()>,
     port_settings: watch::Sender<()>,
+    /// Held while what an agent can see is changed.
+    scopes: tokio::sync::Mutex<()>,
 }
 
 impl Engine {
@@ -182,6 +185,7 @@ impl Engine {
             download: Mutex::new(Download::Idle),
             public_settings: watch::Sender::new(()),
             port_settings: watch::Sender::new(()),
+            scopes: tokio::sync::Mutex::default(),
         })
     }
 

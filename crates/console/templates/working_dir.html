@@ -11,14 +11,18 @@
 <p><strong>選擇之前請先了解</strong></p>
 <ul>
 <li>Agent 可以讀取這個資料夾的內容，並依你的權限設定修改檔案或執行指令。</li>
-{% if agent == AgentKind::Codex %}<li>Codex 修改檔案、連線網路前會先詢問你，但<strong>讀取檔案不會詢問</strong>，包含這個資料夾以外、你的帳號能讀取的檔案。</li>
-<li>如果你曾在 Codex 信任這個資料夾，裡面的 Codex 設定會直接生效，MCP server <strong>會自動執行</strong>。只選擇你信任的資料夾。</li>
+{% if agent == AgentKind::Codex %}<li>Codex 修改檔案、連線網路前會先詢問你，但<strong>{% if sandbox != Offer::Keeps(true) %}沒有沙箱時，{% endif %}讀取檔案不會詢問</strong>{% if sandbox != Offer::Keeps(true) %}，包含這個資料夾以外、你的帳號能讀取的檔案{% endif %}。</li>
+<li>如果你曾在 Codex 信任這個資料夾，裡面的 Codex 設定會直接生效{% if sandbox != Offer::Keeps(true) %}，沒有沙箱時 MCP server <strong>會自動執行</strong>{% endif %}。只選擇你信任的資料夾。</li>
 {% else %}<li>這個資料夾裡的 Claude Code 設定會直接生效：hooks 與 MCP server <strong>會自動執行</strong>，已允許的操作<strong>不會再詢問你</strong>。只選擇你信任的資料夾。</li>
 {% endif %}{% if project_files.is_empty() %}<li>目前沒有在這個資料夾找到這類設定。</li>
 {% else %}<li><strong>這個資料夾已有這類設定，請先確認內容：</strong>{% for file in project_files %} <code>{{ file }}</code>{% endfor %}</li>{% endif %}
 {% if broad %}<li><strong>這個資料夾包含你的整個家目錄或更大的範圍</strong>，建議改用專用資料夾。</li>{% endif %}
-</ul></div>
+</ul>
+{% if let Offer::Impossible(reason) = sandbox %}<p><strong>沒有沙箱：這個 agent 可能讀得到這台電腦上的其他檔案</strong>，包括其他 agent 的工作目錄。{{ reason }}</p>{% endif %}</div>
 <form method="post" action="working-dir">{% call macros::target(target) %}{% endcall %}<input type="hidden" name="path" value="{{ path }}">
-<label class="check"><input type="checkbox" name="confirmed" value="yes" required>我了解並信任這個資料夾</label>
+{% if sandbox == Offer::Possible %}<fieldset><legend>沙箱</legend>
+<label class="check"><input type="radio" name="sandbox" value="on" checked><span>使用沙箱（建議）<br><span class="muted">只看得到這個資料夾、你另外指定的共享資料夾，以及執行所需的系統檔案、程式與平台設定。不會防止它把看得到的內容傳到網路。{% if agent == AgentKind::Codex %}Codex 執行的指令沒有網路，你的 MCP server 也不會啟動。{% endif %}</span></span></label>
+<label class="check"><input type="radio" name="sandbox" value="off"><span>不使用沙箱<br><span class="muted">可能讀得到這台電腦上的其他檔案，包括其他 agent 的工作目錄。</span></span></label></fieldset>
+{% endif %}<label class="check"><input type="checkbox" name="confirmed" value="yes" required>我了解並信任這個資料夾</label>
 <div class="row"><button>使用這個資料夾</button> <a href="folders?path={{ path|urlencode }}{{ target.query() }}">選其他資料夾</a></div></form>
 {% endblock %}

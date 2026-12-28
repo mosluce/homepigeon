@@ -164,7 +164,7 @@ impl Fixture {
         let store = Store::open(dir.path()).unwrap();
         let a = link(&store, "line");
         store.change_agent(a, "a", Path::new("/work")).unwrap();
-        let b = match store.add_agent("b", "claude", Path::new("/work")) {
+        let b = match store.add_agent("b", "claude", Path::new("/work"), false) {
             Ok(Saved::Done(id)) => id,
             other => panic!("{other:?}"),
         };
@@ -279,7 +279,7 @@ fn a_change_that_fails_halfway_changes_nothing() {
 fn names_are_unique_and_the_agent_in_use_stays() {
     let f = Fixture::new();
     let dir = Path::new("/other");
-    let taken = f.store.add_agent("A", "codex", dir).unwrap();
+    let taken = f.store.add_agent("A", "codex", dir, false).unwrap();
     assert_eq!(taken, Saved::NameTaken);
     assert_eq!(
         f.store.change_agent(f.b, "a", dir).unwrap(),
@@ -304,7 +304,7 @@ fn names_are_unique_and_the_agent_in_use_stays() {
     assert_eq!(history[0].agent.as_deref(), Some("a"));
     assert!(history[0].agent_removed);
     // A later agent never gets the old id.
-    let next = f.store.add_agent("c", "claude", dir).unwrap();
+    let next = f.store.add_agent("c", "claude", dir, false).unwrap();
     assert!(matches!(next, Saved::Done(id) if id > f.b));
 }
 

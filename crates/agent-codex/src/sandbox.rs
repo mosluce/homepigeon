@@ -244,7 +244,13 @@ mod tests {
             hidden: vec!["/work/data".into()],
         };
         let rules = rules(Path::new("/work"), &sandbox, &[], Path::new("/t")).unwrap();
-        let files = &rules["filesystem"];
+        // Windows joins them in its own way, and does not use these rules.
+        let files: serde_json::Map<_, _> = rules["filesystem"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(path, access)| (path.replace('\\', "/"), access.clone()))
+            .collect();
         for (path, access) in [
             (":root", "deny"),
             ("/work", "write"),

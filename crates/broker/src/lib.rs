@@ -35,7 +35,7 @@ pub use crate::{
     approval::{show_input, summary, visible},
     delivery::Push,
     grants::Allowed,
-    text::agent_error,
+    text::{agent_error, no_sandbox},
 };
 use crate::{delivery::Ticket, grants::Grants};
 
@@ -238,6 +238,22 @@ impl Broker {
     /// Call after an agent was changed, for example to another directory.
     pub async fn agent_changed(&self, agent: i64) {
         self.grants.forget(Some(agent)).await;
+    }
+
+    /// Call after what an agent can see was changed. The store already ended
+    /// its runs if that is less than before, and this stops what still runs.
+    pub async fn scope_changed(&self, agent: i64) {
+        // A run that is just starting holds this until it can be stopped.
+        let current = self.current.lock().await;
+        self.grants.forget(Some(agent)).await;
+        if let Some(run) = &*current {
+            let id = run.id;
+            // If that is not known, stopping it is the safe side.
+            if !matches!(self.db(move |store| store.is_running(id)).await, Ok(true)) {
+                run.stop.cancel();
+            }
+            self.decided.send_replace(());
+        }
     }
 
     async fn db<T: Send + 'static>(

@@ -105,15 +105,23 @@ impl Store {
         }
     }
 
-    pub fn add_agent(&self, name: &str, kind: &str, working_dir: &Path) -> Result<Saved> {
+    pub fn add_agent(
+        &self,
+        name: &str,
+        kind: &str,
+        working_dir: &Path,
+        sandbox: bool,
+    ) -> Result<Saved> {
         let connection = self.connection();
         let added = connection.execute(
-            "INSERT INTO agents (name, kind, working_dir, created_at) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO agents (name, kind, working_dir, created_at, sandbox)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 name,
                 kind,
                 working_dir.to_string_lossy(),
-                unix_millis(SystemTime::now())
+                unix_millis(SystemTime::now()),
+                sandbox
             ],
         );
         if is_taken(&added) {

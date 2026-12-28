@@ -260,7 +260,7 @@ impl Fixture {
 
     fn add(&self, name: &str, kind: &str) -> i64 {
         let dir = self.work.path();
-        match self.store.add_agent(name, kind, dir).unwrap() {
+        match self.store.add_agent(name, kind, dir, false).unwrap() {
             Saved::Done(id) => id,
             other => panic!("{other:?}"),
         }

@@ -4,13 +4,117 @@ use std::path::{Path, PathBuf};
 
 use homepigeon_core::agent::{AgentError, RunRequest};
 
-use crate::{Engine, Refused, settings::unquote};
+use homepigeon_broker::agent_error;
+use homepigeon_store::{Choice, Scope, SharedFolder};
+
+use crate::{AgentKind, Engine, Refused, agents::gone, settings::unquote};
 
 /// Where agents keep their settings, sign-ins and conversations, if the owner
 /// did not choose another place with the variable.
 const AGENT_DIRS: [(&str, &str); 2] = [("CLAUDE_CONFIG_DIR", ".claude"), ("CODEX_HOME", ".codex")];
 
+/// What the owner changes about what an agent can see. Folders are named by
+/// their saved paths, except for a new one.
+#[derive(Debug, Clone)]
+pub enum ScopeChange {
+    Sandbox(bool),
+    /// Read-only at first.
+    Share(String),
+    Writable(String, bool),
+    Unshare(String),
+}
+
 impl Engine {
+    /// If the agent sees less afterwards, what it is doing has to stop, which
+    /// needs `consent`. See [`homepigeon_store::Store::set_scope`].
+    pub async fn change_scope(
+        &self,
+        id: i64,
+        change: ScopeChange,
+        consent: bool,
+    ) -> Result<Choice, Refused> {
+        let _alone = self.scopes.lock().await;
+        let agent = self.db(move |store| store.agent(id)).await?;
+        let agent = agent.ok_or_else(gone)?;
+        let mut scope = agent.scope.clone();
+        let mut dir = agent.working_dir.clone();
+        let position = |path: &str, scope: &Scope| {
+            let mut folders = scope.folders.iter();
+            let found = folders.position(|folder| folder.path.to_str() == Some(path));
+            found.ok_or_else(|| Refused::invalid("這個資料夾已經不在清單裡。"))
+        };
+        match change {
+            ScopeChange::Sandbox(on) => {
+                if on {
+                    let kind = AgentKind::parse(&agent.kind).ok_or_else(gone)?;
+                    let tried = self.programs.of(kind).try_sandbox().await;
+                    tried.map_err(|error| Refused::Invalid(no_sandbox_here(&error)))?;
+                    dir = look_at(dir, &self.dir)
+                        .await
+                        .map_err(|error| Refused::Invalid(format!("工作目錄：{error}")))?;
+                    for folder in &scope.folders {
+                        let real = look_at(folder.path.clone(), &self.dir).await;
+                        if !real.is_ok_and(|real| real == folder.path) {
+                            return Err(Refused::Invalid(format!(
+                                "共享資料夾「{}」已不存在或不能使用，請先移除。",
+                                folder.path.display()
+                            )));
+                        }
+                    }
+                }
+                scope.sandbox = on;
+            }
+            ScopeChange::Share(path) => {
+                let path = self.check_folder(&path).await?;
+                if scope.folders.iter().any(|folder| folder.path == path) {
+                    return Err(Refused::invalid("這個資料夾已經在清單裡。"));
+                }
+                scope.folders.push(SharedFolder {
+                    path,
+                    writable: false,
+                });
+            }
+            ScopeChange::Writable(path, writable) => {
+                let position = position(&path, &scope)?;
+                scope.folders[position].writable = writable;
+            }
+            ScopeChange::Unshare(path) => {
+                let position = position(&path, &scope)?;
+                scope.folders.remove(position);
+            }
+        }
+        check_overlap(&dir, &scope)?;
+        let choice = self
+            .db(move |store| {
+                let choice = store.set_scope(id, &scope, consent)?;
+                if matches!(choice, Choice::Changed(_)) && dir != agent.working_dir {
+                    store.change_agent(id, &agent.name, &dir)?;
+                }
+                Ok(choice)
+            })
+            .await;
+        // Also after a failure: what was saved before that has to count.
+        for broker in self.brokers() {
+            broker.scope_changed(id).await;
+        }
+        match choice? {
+            Choice::Gone => Err(gone()),
+            choice => {
+                tracing::info!(agent = id, ?choice, "what the agent can see was changed");
+                Ok(choice)
+            }
+        }
+    }
+
+    /// Whether a new agent can use the sandbox in this directory, or else why
+    /// not, for the owner.
+    pub(crate) async fn may_confine(&self, kind: AgentKind, dir: &Path) -> Result<PathBuf, String> {
+        let tried = self.programs.of(kind).try_sandbox().await;
+        tried.map_err(|error| no_sandbox_here(&error))?;
+        let real = look_at(dir.into(), &self.dir).await;
+        real.map_err(|error| error.to_string())
+    }
+
     /// Returns the real path of a directory that an agent may see, which is
     /// what must be saved: a link could lead to somewhere else later.
     pub async fn check_folder(&self, path: &str) -> Result<PathBuf, Refused> {
@@ -18,7 +122,37 @@ impl Engine {
     }
 }
 
-async fn look_at(path: PathBuf, data: &Path) -> Result<PathBuf, Refused> {
+fn no_sandbox_here(error: &AgentError) -> String {
+    match error {
+        AgentError::NoSandbox(why) => homepigeon_broker::no_sandbox(*why).into(),
+        error => format!("無法確認沙箱能否使用。{}", agent_error(error)),
+    }
+}
+
+/// What is inside a directory that may be changed can be changed, too.
+pub(crate) fn check_overlap(dir: &Path, scope: &Scope) -> Result<(), Refused> {
+    let (writable, read_only): (Vec<_>, Vec<_>) =
+        scope.folders.iter().partition(|folder| folder.writable);
+    let writable: Vec<_> = writable.iter().map(|folder| &*folder.path).collect();
+    for folder in read_only {
+        if folder.path.starts_with(dir) {
+            return Err(Refused::Invalid(format!(
+                "「{}」在工作目錄裡面，agent 本來就可以讀寫，不能設為唯讀的共享資料夾。",
+                folder.path.display()
+            )));
+        }
+        if let Some(root) = writable.iter().find(|root| folder.path.starts_with(root)) {
+            return Err(Refused::Invalid(format!(
+                "「{}」在可以寫入的「{}」裡面，無法維持唯讀。",
+                folder.path.display(),
+                root.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn look_at(path: PathBuf, data: &Path) -> Result<PathBuf, Refused> {
     let data = data.to_path_buf();
     tokio::task::spawn_blocking(move || check(&path, &Private::of_this_user(&data)))
         .await

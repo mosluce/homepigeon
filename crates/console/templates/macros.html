@@ -20,6 +20,7 @@
 {% if !t.agent.is_empty() %}<input type="hidden" name="agent" value="{{ t.agent }}">{% endif %}
 {% if !t.name.is_empty() %}<input type="hidden" name="name" value="{{ t.name }}">{% endif %}
 {% if !t.kind.is_empty() %}<input type="hidden" name="kind" value="{{ t.kind }}">{% endif %}
+{% if !t.shared.is_empty() %}<input type="hidden" name="shared" value="{{ t.shared }}">{% endif %}
 {% endmacro %}
 
 {% macro run(r) %}

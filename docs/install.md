@@ -52,6 +52,24 @@ homepigeon open    # 在另一個終端機開啟主控台
 
 沒有桌面環境的主機會印出連結與 SSH 轉發的指令。
 
+#### Linux 的沙箱
+
+要限制 agent 看得到的檔案，需要 [bubblewrap](https://github.com/containers/bubblewrap)。沒有安裝時仍可使用 homepigeon，但 agent 會標示「沒有沙箱」。
+
+```sh
+sudo apt install bubblewrap     # Debian、Ubuntu；其他發行版請用自己的套件管理程式
+```
+
+Ubuntu 24.04 預設不允許它建立沙箱，主控台會顯示「系統不允許 bubblewrap 運作」。請啟用系統提供的 AppArmor 規則：
+
+```sh
+sudo apt install apparmor-profiles
+sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+完成後，在「設定 → 平台」按「重新檢查」，再到 agent 的頁面開啟沙箱。
+
 ## 第一次使用
 
 第一次開啟時，瀏覽器會打開主控台：
@@ -76,7 +94,15 @@ macOS 可能詢問是否允許 `homepigeon` 存取鑰匙圈，請選擇「永遠
 
 一個官方帳號由一個 agent 回覆。想同時使用多個 agent，請[新增官方帳號](line.md#多個官方帳號)。更換時會**停止原本 agent 執行中與排隊中的工作**，等待中的權限請求也會失效；有未完成的工作時會先詢問你。之後一律開始新的對話，換回來也不會接續。已經完成的結果會保留。
 
-**Agent 之間目前沒有隔離**：不同的工作目錄不會限制它們能讀取的檔案，見[安全與隱私](security.md#agent-的權限)。
+### 沙箱與共享資料夾
+
+使用沙箱的 agent 只看得到自己的工作目錄與你指定的共享資料夾。macOS 與裝有 bubblewrap 的 Linux 上，新的 agent 預設開啟；Windows 與升級前就有的 agent **沒有沙箱**，可能讀得到這台電腦上的其他檔案。
+
+1. 在「設定 → Agents」按 agent 旁的「修改」。
+2. 用「沙箱」的開關開啟或關閉。
+3. 在「共享資料夾」新增路徑或瀏覽選擇。新增時是唯讀，需要時再按「開放寫入」。
+
+沙箱不能防止的事見[安全與隱私](security.md#沙箱)。
 
 ## 圖示的選單
 

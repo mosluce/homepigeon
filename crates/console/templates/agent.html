@@ -4,9 +4,10 @@
 {% block nav %}{% call macros::nav("") %}{% endcall %}{% endblock %}
 {% block content %}
 <h1>{% if agent.is_some() %}修改 agent{% else %}新增 agent{% endif %}</h1>
-{% if flash.item != "yolo" %}{% call macros::flash(flash) %}{% endcall %}{% endif %}
-<div class="warning"><p><strong>Agent 之間目前沒有隔離。</strong>不同的工作目錄不會限制它們能讀取的檔案，一個 agent 可能讀得到另一個 agent 的資料。</p></div>
-<form method="post" action="working-dir">
+{% if flash.item != "yolo" && flash.item != "sandbox" %}{% call macros::flash(flash) %}{% endcall %}{% endif %}
+{% if let Some(sandbox) = sandbox.as_ref() %}{% if !sandbox.on %}<div class="warning"><p><strong>這個 agent 沒有沙箱。</strong>工作目錄不會限制它能讀取的檔案，它可能讀得到其他 agent 與這台電腦上的其他檔案。</p></div>
+{% endif %}{% else %}<p>沙箱可以使用時，新的 agent 預設只看得到自己的工作目錄與你指定的共享資料夾。下一步會說明這台電腦能否使用；沒有沙箱時，不同的工作目錄之間沒有隔離。</p>
+{% endif %}<form method="post" action="working-dir">
 {% if agent.is_some() %}<input type="hidden" name="agent" value="{{ target.agent }}">{% endif %}
 <label>名稱<input type="text" name="name" required maxlength="40" autocomplete="off" value="{{ target.name }}"></label>
 {% if let Some(agent) = agent.as_ref() %}<p>平台：{{ self::kind_name(agent.kind.as_str()) }}<br><span class="muted">平台不能更改。需要另一個平台時，請新增 agent。</span></p>
@@ -17,10 +18,30 @@
 <div class="row"><button>儲存</button> <button class="plain" formaction="folders" formmethod="get" formnovalidate>瀏覽資料夾…</button> <a href="settings">取消</a></div>
 </form>
 <p class="muted">更換工作目錄後，下一則訊息會開始新的對話。</p>
-{% if let Some(agent) = agent.as_ref() %}<section id="yolo"><h2>yolo 模式</h2>
+{% if let Some(agent) = agent.as_ref() %}{% if let Some(sandbox) = sandbox.as_ref() %}<section id="sandbox"><h2>沙箱</h2>
+{% call macros::result(flash, "sandbox") %}{% endcall %}
+<div class="line"><span class="what"><strong id="sandbox-name">使用沙箱</strong><small>只看得到工作目錄、下方的共享資料夾，以及執行所需的系統檔案、程式與平台設定。{% if !sandbox.hint.is_empty() %}<br><span class="{{ sandbox.level }}">{{ sandbox.text }}</span>：{{ sandbox.hint }}{% endif %}</small></span>
+{% if sandbox.on || !sandbox.unsupported %}<form method="post" action="sandbox"><input type="hidden" name="agent" value="{{ agent.id }}"><button class="switch" role="switch" aria-checked="{{ sandbox.on }}" aria-labelledby="sandbox-name" name="sandbox" value="{% if sandbox.on %}off{% else %}on{% endif %}"></button></form>{% endif %}</div>
+<p class="muted">沙箱<strong>不會防止 agent 把看得到的內容傳到網路</strong>，允許權限請求或 yolo 模式也不會放寬沙箱。{% if agent.kind == "codex" %}使用沙箱時，Codex 執行的指令沒有網路，你的 MCP server 也不會啟動。{% endif %}</p>
+{% if sandbox.on || !agent.scope.folders.is_empty() %}<h3>共享資料夾</h3>
+{% if !sandbox.on %}<p class="muted">開啟沙箱後才有作用。</p>{% endif %}
+{% if agent.scope.folders.is_empty() %}<p class="muted">還沒有共享資料夾。</p>
+{% else %}<div class="items card">{% for folder in agent.scope.folders %}
+<div class="item"><div class="line"><span class="what"><code>{{ folder.path.display() }}</code><small>{% if folder.writable %}<strong>可以寫入</strong>{% else %}唯讀{% endif %}</small></span>
+<form class="row" method="post" action="folder"><input type="hidden" name="agent" value="{{ agent.id }}"><input type="hidden" name="path" value="{{ folder.path.display() }}">
+{% if folder.writable %}<button class="plain" name="action" value="close">改為唯讀</button>{% else %}<button class="plain" name="action" value="open">開放寫入</button>{% endif %} <button class="plain" name="action" value="remove">移除</button></form></div></div>{% endfor %}
+</div>{% endif %}
+{% if sandbox.on %}<form method="post" action="folder"><input type="hidden" name="agent" value="{{ agent.id }}"><input type="hidden" name="action" value="add">
+<label>新增共享資料夾的絕對路徑<input type="text" name="path" required spellcheck="false" autocomplete="off" list="suggested" value="{{ flash.typed("sandbox").unwrap_or_default() }}"{% call macros::invalid(flash, "folder-path") %}{% endcall %}></label>
+{% call macros::wrong(flash, "folder-path") %}{% endcall %}
+<datalist id="suggested">{% for path in suggested %}<option value="{{ path }}"></option>{% endfor %}</datalist>
+<div class="row"><button>新增</button> <a href="folders?path=&amp;agent={{ agent.id }}&amp;shared=1">瀏覽資料夾…</a></div></form>
+<p class="muted">新增時是唯讀。只有這個 agent 看得到；要給其他 agent 使用，請到它的頁面新增。兩個 agent 都看得到、其中一個可以寫入的資料夾，會讓它們能互相傳遞內容。</p>{% endif %}
+{% endif %}</section>{% endif %}
+<section id="yolo"><h2>yolo 模式</h2>
 <form method="post" action="yolo"><input type="hidden" name="agent" value="{{ agent.id }}">
 <label class="check"><input type="checkbox" name="yolo" value="on" aria-describedby="yolo-note"{% if agent.yolo %} checked{% endif %}>執行任何操作前都不再詢問</label>
-<p class="muted" id="yolo-note">包括刪除檔案、執行指令與傳送資料，<strong>直到你取消勾選</strong>。不論工作從哪裡來都適用，包括它回覆的每個官方帳號。讀到惡意內容時沒有人把關，請只在信任的工作目錄使用。</p>
+<p class="muted" id="yolo-note">包括刪除檔案、執行指令與傳送資料，<strong>直到你取消勾選</strong>。不論工作從哪裡來都適用，包括它回覆的每個官方帳號。讀到惡意內容時沒有人把關，請只在信任的工作目錄使用。{% if agent.scope.sandbox %}沙箱的範圍不會因此放寬。{% endif %}</p>
 <button data-changed>儲存</button></form>
 {% call macros::result(flash, "yolo") %}{% endcall %}</section>
 <section><h2>移除 agent</h2>

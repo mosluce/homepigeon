@@ -10,6 +10,7 @@ mod auth;
 mod pages;
 mod parts;
 mod rich_menu;
+mod scope;
 
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
@@ -128,6 +129,8 @@ fn router(shared: Arc<Shared>, shutdown: CancellationToken) -> Router {
         .route("/autostart", post(actions::autostart))
         .route("/decide", post(actions::decide))
         .route("/yolo", post(actions::yolo))
+        .route("/sandbox", post(scope::sandbox))
+        .route("/folder", post(scope::folder))
         .route("/ask-again", post(accounts::ask_again))
         .route("/stop", post(actions::stop))
         .route("/erase-history", post(actions::erase_history));

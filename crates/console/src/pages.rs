@@ -16,7 +16,7 @@ use homepigeon_broker::{show_input, summary, visible};
 use homepigeon_core::agent::AgentError;
 use homepigeon_engine::{
     AgentKind, AgentState, AutostartState, ChannelId, DirReport, Download, Engine, Finding,
-    Folders, Item, Overview, Platform, PublicKind, PublicState, Refused, Step, Which,
+    Folders, Item, Offer, Overview, Platform, PublicKind, PublicState, Refused, Step, Which,
 };
 use homepigeon_store::{AgentProfile, ApprovalState, Grant, RunDetails, RunRecord, RunState};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -29,8 +29,9 @@ use crate::{
     parts::{
         AccountView, AppState, Headline, Part, Route, Value, account_views, app_state,
         environment_parts, headline, is_ready, platform_parts, public_name, public_part, routes,
-        shared_parts,
+        sandbox_part, shared_parts,
     },
+    scope::SandboxView,
 };
 
 pub type Console = State<Arc<Shared>>;
@@ -56,7 +57,9 @@ struct PlatformForm {
 
 impl PlatformForm {
     fn parts(&self) -> Vec<Part> {
-        platform_parts(&self.p)
+        let mut parts = platform_parts(&self.p);
+        parts.extend(sandbox_part(&self.p));
+        parts
     }
 
     fn kind(&self) -> &'static str {
@@ -147,6 +150,10 @@ impl Forms {
 
     fn accounts(&self) -> Vec<AccountView> {
         account_views(&self.o)
+    }
+
+    fn sandbox(&self, agent: &AgentProfile) -> SandboxView {
+        SandboxView::new(&self.o, agent)
     }
 
     pub fn account(&self) -> Option<AccountForm<'_>> {
@@ -478,6 +485,7 @@ struct WorkingDirPage {
     path: String,
     project_files: Vec<&'static str>,
     broad: bool,
+    sandbox: Offer,
     target: Target,
 }
 
@@ -490,6 +498,9 @@ struct AgentPage {
     agent: Option<AgentProfile>,
     /// The accounts that it answers.
     answers: String,
+    sandbox: Option<SandboxView>,
+    /// Shared with other agents, but not with this one.
+    suggested: Vec<String>,
     path: String,
     kinds: [AgentKind; 2],
 }
@@ -507,6 +518,9 @@ pub struct Target {
     pub agent: String,
     pub name: String,
     pub kind: String,
+    /// Not empty if the folder is shared with the agent, instead of being where
+    /// it works.
+    pub shared: String,
 }
 
 impl Target {
@@ -532,6 +546,7 @@ impl Target {
             ("agent", &self.agent),
             ("name", &self.name),
             ("kind", &self.kind),
+            ("shared", &self.shared),
         ];
         let fields = fields.into_iter().filter(|(_, value)| !value.is_empty());
         fields
@@ -544,10 +559,16 @@ impl Target {
         format!("agent?path={}{}", encode(path), self.query())
     }
 
+    fn is_shared(&self) -> bool {
+        !self.shared.is_empty()
+    }
+
     /// Where the owner came from.
     fn back(&self) -> String {
         if self.is_first() {
             "./".into()
+        } else if self.is_shared() {
+            format!("agent?agent={}#sandbox", encode(&self.agent))
         } else {
             self.page("")
         }
@@ -829,6 +850,8 @@ pub async fn agent(
     Ok(show(&AgentPage {
         flash: take_flash(&shared, &session, &headers),
         answers: agent.map_or(String::new(), |agent| answers(&o, agent.id)),
+        sandbox: agent.map(|agent| SandboxView::new(&o, agent)),
+        suggested: agent.map_or(Vec::new(), |agent| suggested(&o, agent)),
         agent: agent.cloned(),
         target,
         path,
@@ -836,13 +859,32 @@ pub async fn agent(
     }))
 }
 
-pub fn confirm_working_dir(agent: AgentKind, report: &DirReport, target: Target) -> Response {
+fn suggested(o: &Overview, agent: &AgentProfile) -> Vec<String> {
+    let own = &agent.scope.folders;
+    let folders = o.agents.iter().flat_map(|agent| &agent.scope.folders);
+    let mut paths: Vec<_> = folders
+        .map(|folder| &folder.path)
+        .filter(|path| !own.iter().any(|folder| folder.path == **path))
+        .map(|path| path.display().to_string())
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+pub fn confirm_working_dir(
+    agent: AgentKind,
+    report: &DirReport,
+    sandbox: Offer,
+    target: Target,
+) -> Response {
     show(&WorkingDirPage {
         flash: Flash::default(),
         agent,
         path: report.path.to_string_lossy().into_owned(),
         project_files: report.project_files.clone(),
         broad: report.broad,
+        sandbox,
         target,
     })
 }
