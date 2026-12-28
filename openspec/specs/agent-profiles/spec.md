@@ -14,9 +14,9 @@ Console SHALL 讓擁有者建立、修改與移除多個 agent。每個 agent MU
 - **WHEN** 擁有者輸入空白或已使用的名稱
 - **THEN** 系統不儲存並說明原因
 
-#### Scenario: 說明沒有隔離
-- **WHEN** 擁有者建立 agent
-- **THEN** 頁面說明不同的 agent 之間目前沒有隔離，可能讀得到彼此的檔案
+#### Scenario: 說明看得到的範圍
+- **WHEN** 擁有者建立或查看 agent
+- **THEN** 頁面說明它是否使用沙箱；沒有沙箱時，說明它可能讀得到其他 agent 與這台電腦上的其他檔案
 
 ### Requirement: 移除 agent
 系統 SHALL 在移除 agent 時保留它的執行紀錄。正在回覆官方帳號的 agent MUST NOT 被移除。系統 MUST NOT 刪除工作目錄中的檔案，也 MUST NOT 登出平台。
