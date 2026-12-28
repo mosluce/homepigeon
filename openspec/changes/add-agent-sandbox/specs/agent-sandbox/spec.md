@@ -27,8 +27,23 @@
 - **THEN** 讀取仍然失敗
 
 #### Scenario: 範圍內的指令
-- **WHEN** agent 要在工作目錄中執行需要核准的指令
+- **WHEN** agent 要在工作目錄中執行需要核准的指令，且沒有自動允許
 - **THEN** 仍先詢問擁有者
+
+### Requirement: 自動允許時仍在沙箱內
+自動允許（包含 yolo 模式）MUST NOT 放寬沙箱。更改沙箱或共享資料夾 MUST 結束該 agent 一小時的允許，不論是縮小或放寬；yolo 模式 SHALL 維持擁有者的設定。
+
+#### Scenario: yolo 模式
+- **WHEN** agent 使用沙箱並開啟 yolo 模式，嘗試讀取範圍以外的檔案
+- **THEN** 不詢問擁有者，且讀取失敗
+
+#### Scenario: 一小時內新增資料夾
+- **WHEN** 一小時的允許仍有效，擁有者為該 agent 新增共享資料夾
+- **THEN** 下一次工作的請求會詢問擁有者
+
+#### Scenario: yolo 模式開啟時關閉沙箱
+- **WHEN** agent 已開啟 yolo 模式，擁有者要關閉它的沙箱
+- **THEN** console 說明它將能不經詢問讀寫這台電腦上的檔案，確認後才關閉
 
 ### Requirement: 不能從沙箱繞出去
 使用沙箱的 agent MUST NOT 能請沙箱外的程式代為執行，也 MUST NOT 能修改之後會在沙箱外生效的 agent 設定與 hooks。

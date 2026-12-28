@@ -47,6 +47,8 @@
 | B | 可寫 | `untrusted` | **`cat` 也會詢問** | 詢問 | 能 |
 | C | 可寫 | `on-request` | 不詢問 | **不詢問** | 能 |
 
+Codex 的請求與 Claude Code 走同一條路，所以「這次工作都允許」也適用。B 的詢問較多，但擁有者可以在第一次詢問時允許整次工作；這是由程式碼推得，尚未在 B 的設定下實測。
+
 Linux 上的 Codex 尚未實測。Windows 的 `unelevated` 沙箱依文件不支援限制讀取。
 
 ## Goals / Non-Goals
@@ -133,9 +135,15 @@ MCP server、外掛與 hooks 不受 profile 限制，所以使用沙箱時全部
 
 關閉沙箱或增加資料夾是放寬，從下一個工作開始生效，對話延續。關閉沙箱前說明影響並要求確認。
 
+### 自動允許與沙箱互不影響
+
+自動允許只代替擁有者回答請求，不改變啟動 agent 時的規則，所以沙箱在 yolo 模式下仍然有效。沙箱也讓自動允許期間的 agent 無法更改 homepigeon 的資料。
+
+擁有者按下「1 小時內都允許」時，看到的是當時的範圍。因此更改沙箱或共享資料夾時，與更換工作目錄一樣呼叫 `agent_changed` 結束它。yolo 模式是 console 的設定，維持不變，但在它開啟時關閉沙箱，確認的說明要寫出兩者合起來的影響。
+
 ### 資料
 
-`0004` migration：`agents` 加上 `sandbox`，既有資料為關閉；新增 `agent_folders`（agent、路徑、是否可寫），同一個 agent 的路徑不重複。
+`0005` migration：`agents` 加上 `sandbox`，既有資料為關閉；新增 `agent_folders`（agent、路徑、是否可寫），同一個 agent 的路徑不重複。
 
 既有的 agent 不自動開啟，因為它們可能依賴工作目錄以外的檔案，升級後突然失敗會很難理解。狀態頁與 agent 清單會提示可以開啟。
 
