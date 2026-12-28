@@ -6,7 +6,7 @@
 
 ### 結論
 
-公開文件支持本專案的做法：使用者自行安裝並登入未修改的 `claude`，由本機程式以 `claude -p` 啟動，用量計入使用者自己的方案。尚有四點需要 Anthropic 書面確認，見下方。
+公開文件支持本專案的做法：使用者自行安裝並登入未修改的 `claude`，由本機程式以 `claude -p` 啟動，用量計入使用者自己的方案。尚有四點沒有 Anthropic 的書面確認，見下方；2026-12-28 決定不以取得確認作為 MVP 與公開 beta 的前置條件。
 
 ### 依據
 
@@ -28,7 +28,7 @@
 
 官方文件指定的詢問管道是 [contact sales](https://www.anthropic.com/contact-sales)。
 
-### 詢問信草稿（尚未寄出）
+### 詢問信草稿（尚未寄出，見[待辦事項](todo.md)）
 
 > Subject: Permitted use of Claude Code from a local open-source messaging bridge
 >

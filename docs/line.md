@@ -23,7 +23,7 @@ LINE 需要一個 HTTPS 網址才能把訊息送到你的電腦。
 
 | 方式 | 適合 | 說明 |
 |---|---|---|
-| 臨時網址（quick tunnel） | 試用 | 不需要帳號。每次啟動都會改變，homepigeon 會自動更新 LINE；Cloudflare 不保證可用 |
+| 臨時網址（quick tunnel） | 試用 | 不需要帳號。每次啟動都會改變，homepigeon 會自動更新 LINE；Cloudflare 不保證可用，[可能中斷](#離線時的訊息) |
 | 自己的 Cloudflare Tunnel | 長期使用 | 需要 Cloudflare 帳號與已加入 Cloudflare 的網域 |
 | 自備網址 | 已有反向代理 | 轉送到 `http://127.0.0.1:47381` |
 
@@ -33,6 +33,24 @@ LINE 需要一個 HTTPS 網址才能把訊息送到你的電腦。
 2. 複製畫面上的安裝指令，但**不要執行**。整段貼到主控台即可，homepigeon 會取出其中的 token。
 3. 在 tunnel 的 **Routes** 新增 **Published application**：選擇 subdomain 與網域，Path 留空，Service URL 填 `http://127.0.0.1:47381`。
 4. 這個網址不要加上 Cloudflare Access，否則 LINE 會被擋住。
+
+### 離線時的訊息
+
+電腦睡眠、關機或公開網址中斷時，LINE 送不到訊息。**這些訊息預設會遺失，homepigeon 不知道你傳過，也不會通知你。** 一段時間沒有回覆時，請先查看主控台的狀態，恢復後再傳一次。
+
+臨時網址可能在使用中失效。homepigeon 會自動更換網址並更新 LINE，但 Cloudflare 的服務不穩時，可能要好幾分鐘才會恢復。長期使用請改用自己的 Cloudflare Tunnel。
+
+也可以讓 LINE 重送沒有送達的訊息，這個功能預設關閉：
+
+1. 在 [LINE Developers Console](https://developers.line.biz/console/) 開啟這個帳號的 channel，進入 **Messaging API** 分頁。
+2. 確認 **Use webhook** 已開啟。
+3. 開啟 **Webhook redelivery**，並閱讀畫面上的說明。有多個官方帳號時，每個都要開啟。
+
+開啟前請先了解：
+
+- **不保證送達。** LINE 沒有公布重送的次數與間隔，也沒有說明更換網址後是否會送到新的網址，見 [LINE 的說明](https://developers.line.biz/en/docs/messaging-api/receiving-messages/)。
+- 重送的訊息可能較晚才到，順序也可能不同。agent 收到後會照常執行，不想執行時請傳送 `/stop`。
+- 同一則訊息重複送達時，homepigeon 只會處理一次。
 
 ## 4. 配對
 

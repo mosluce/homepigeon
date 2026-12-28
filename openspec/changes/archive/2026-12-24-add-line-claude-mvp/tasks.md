@@ -1,6 +1,6 @@
 ## 1. 先驗證關鍵假設
 
-- [ ] 1.1 寄出 `docs/compliance.md` 的詢問信，並將 Anthropic 的書面答覆記錄於該文件（公開 beta 的前置條件，不阻擋開發）
+- [ ] 1.1 寄出 `docs/compliance.md` 的詢問信，並將 Anthropic 的書面答覆記錄於該文件（2026-12-28 決定：不再是 MVP 與公開 beta 的前置條件，移至 `docs/todo.md`）
 - [ ] 1.2 在三個平台以真實 `claude` 驗證：stdin prompt、`--session-id` 與 `--resume`、保留使用者 MCP、`--permission-prompt-tool` 等待 10 分鐘後仍可允許；記錄最低版本（macOS 已通過，見 `spikes/claude-cli/RESULTS.md`；尚缺 Windows、Linux 與最低版本）
 - [x] 1.3 驗證使用者設定為 `bypassPermissions` 時，`--permission-mode manual` 會覆寫它，且未預先允許的操作會觸發請求
 - [x] 1.4 以測試 OA 驗證：50 秒時 reply、postback 取得新 token、loading 延續；記錄 token 實際時效（2026-12-24 以真實帳號：約 50 秒時的 reply 被接受；點「查看結果」後 loading 再次出現，32 秒後以新 token 送達結果。Token 約 50 秒內可用，沒有量測上限，因為設計不依賴它。LINE 電腦版沒有顯示 loading）
@@ -65,7 +65,7 @@
 - [x] 9.2 實作 quick tunnel、named tunnel 與自備 URL
 - [x] 9.3 實作 webhook URL 同步、覆寫確認與「Use webhook」檢查
 - [x] 9.4 實作健康檢查、漸增間隔重啟與結束清理，三平台以模擬的斷線與失效測試恢復（真實休眠在 11.4 驗證）
-- [ ] 9.5 以真實的 quick tunnel 與 named tunnel 各完成一次連線（quick tunnel 用手動觸發的 Live workflow）
+- [x] 9.5 以真實的 quick tunnel 與 named tunnel 各完成一次連線（quick tunnel 用手動觸發的 Live workflow，2026-12-28 在三個平台通過；named tunnel 同日在 macOS 以真實網域通過）
 
 ## 10. Console
 
@@ -80,5 +80,5 @@
 - [x] 11.1 實作三平台的自動啟動與 console 開關，並在 CI 以各系統的登入機制測試（真實重新登入後使用 `claude` 在 11.4 驗證）
 - [x] 11.2 建立 tag 觸發的 release workflow：五個 target、SHA-256、任一失敗即不發佈
 - [x] 11.3 撰寫安裝、LINE OA 設定、安全模型與隱私說明
-- [ ] 11.4 在三平台的乾淨環境完成端對端驗證：安裝、設定、重新登入後自動啟動、對話、長任務、核准、停止、休眠恢復、移除（macOS VM 上，0.3.0 與 Codex：安裝、設定、對話、強制關機後恢復皆通過；凍結程序 90 秒後 18 秒內以新網址恢復。VM 不支援睡眠，真實的睡眠與喚醒尚未測試）
-- [ ] 11.5 完成 `homepigeon` 的正式商標檢索與 task 1.1 後，才發佈公開 beta
+- [ ] 11.4 在三平台的乾淨環境完成端對端驗證：安裝、設定、重新登入後自動啟動、對話、長任務、核准、停止、休眠恢復、移除（macOS VM 上，0.3.0 與 Codex：安裝、設定、對話、強制關機後恢復皆通過；凍結程序 90 秒後 18 秒內以新網址恢復。VM 不支援睡眠，真實的睡眠與喚醒尚未通過，2026-12-28 決定不再是 MVP 的前置條件，移至 `docs/todo.md`）
+- [x] 11.5 完成 `homepigeon` 的正式商標檢索後，才發佈公開 beta（2026-12-28 完成台灣智慧局與美國 USPTO 的檢索，沒有相同名稱；同日決定不再等待 task 1.1）
