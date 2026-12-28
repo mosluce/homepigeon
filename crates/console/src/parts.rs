@@ -175,6 +175,10 @@ pub fn environment_parts(o: &Overview) -> Vec<Part> {
             Finding::Skipped(problem) => Part::new(name, "note", format!("已略過：{problem}")),
         };
         let part = match (item, part.level) {
+            // The choice is made where the credentials are entered.
+            (Item::Secrets, "todo") if o.no_keychain => part.hint(
+                "可以先略過。填寫 LINE 憑證時，再選擇安裝金鑰服務，或改存在只有你能讀取的檔案。",
+            ),
             (Item::Secrets, "busy" | "todo") => {
                 part.hint("LINE 憑證會存在系統的金鑰儲存區。如果系統詢問是否允許存取，請選擇允許。")
             }

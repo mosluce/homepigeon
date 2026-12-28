@@ -2,7 +2,7 @@
 
 - [x] 1.1 macOS：以「只允許列出的路徑」執行真正的 Claude Code，確認登入、對話接續、權限請求、MCP server 與停止都正常；確認 `~/.claude.json` 能否唯讀；把結果記錄在 design.md
 - [x] 1.2 macOS：確認 `launchctl`、開啟其他 App、Apple Events 與 container 的 socket 都無法繞出沙箱，每一項都有「沒有沙箱時會成功」的對照
-- [ ] 1.3 Linux：在 Ubuntu 以 `bwrap` 重複 1.1 與 1.2，包含 AppArmor 限制 user namespace 的情況，以及 D-Bus 與 systemd
+- [x] 1.3 Linux：在 Ubuntu 以 `bwrap` 重複 1.1 與 1.2，包含 AppArmor 限制 user namespace 的情況，以及 D-Bus 與 systemd（2026-12-28 在乾淨的 Ubuntu 24.04 arm64 VM 以真實的 Claude Code 通過：登入、對話接續、權限請求、停止、`systemd-run` 無法繞出，並有沙箱外的對照。使用者自己的 MCP server 沒有測）
 - [x] 1.4 Codex：在 macOS 與 Linux 驗證 permission profile 的讀取限制、核准後能否寫入工作目錄、能否停用 MCP server、是否把專案標為信任；**結果先回報給擁有者決定**，沒通過就維持「沒有沙箱」
 - [ ] 1.5 依結果更新 design.md 與規格，並通過 `openspec validate --strict`
 
@@ -51,5 +51,5 @@
 
 - [x] 7.1 三個平台的 CI 全部通過，並產生簽章版
 - [x] 7.2 以簽章版在 macOS 實測：兩個官方帳號各用一個 agent，互相讀取失敗、共享資料夾可讀、開放寫入後可寫（2026-12-28 通過，一個帳號用 Claude Code，另一個用 Codex）
-- [ ] 7.3 在真實的 Linux 電腦重複 7.2
+- [ ] 7.3 在真實的 Linux 電腦重複 7.2（2026-12-28 在 VM 以一個官方帳號通過：看不到其他資料夾、共享資料夾預設唯讀、開放寫入後可寫；兩個帳號沒有測）
 - [ ] 7.4 Windows 實機確認標示「沒有沙箱」且可正常使用；與其他 Windows 測試一起在 MVP 後進行
