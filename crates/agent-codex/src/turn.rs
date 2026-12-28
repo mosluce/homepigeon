@@ -62,6 +62,10 @@ impl Turn {
         self.end.is_some()
     }
 
+    pub fn has_servers(&self) -> bool {
+        !self.servers.is_empty()
+    }
+
     pub fn missing_servers(&self) -> Vec<ToolServer> {
         self.servers
             .iter()

@@ -2,7 +2,7 @@
 //! of the same kind share one.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -14,12 +14,12 @@ use async_trait::async_trait;
 use homepigeon_agent_claude::ClaudeAgent;
 use homepigeon_agent_codex::CodexAgent;
 use homepigeon_core::agent::{
-    Agent, AgentError, AgentInfo, Platforms, RunHost, RunOutcome, RunRequest,
+    Agent, AgentError, AgentInfo, NoSandbox, Platforms, RunHost, RunOutcome, RunRequest,
 };
 use homepigeon_store::{Store, StoreError};
 use tokio_util::sync::CancellationToken;
 
-use crate::{Engine, Refused, blocking, lock, settings::unquote};
+use crate::{Engine, Refused, blocking, lock, scope, settings::unquote};
 
 /// What the setup is about, before there is an agent.
 pub(crate) const AGENT_KIND: &str = "agent_kind";
@@ -127,6 +127,8 @@ pub struct Platform {
     /// nothing to say about them.
     pub used: bool,
     pub state: AgentState,
+    /// Whether its agents can use the sandbox, as tried on this computer.
+    pub sandbox: Option<Result<(), NoSandbox>>,
     /// Set once it worked.
     pub program: Option<String>,
     pub signing_in: bool,
@@ -146,8 +148,11 @@ pub(crate) struct Program {
     kind: AgentKind,
     store: Arc<Store>,
     approver: PathBuf,
+    /// Where homepigeon keeps its data.
+    data: PathBuf,
     fake: Option<Arc<dyn Agent>>,
     state: Mutex<AgentState>,
+    sandbox: Mutex<Option<Result<(), NoSandbox>>>,
     /// Held during a check, with the time when the last one ended.
     checked: tokio::sync::Mutex<Option<Instant>>,
     sign_in: Mutex<SignIn>,
@@ -213,6 +218,7 @@ impl Program {
             program: store.setting(self.kind.program_setting())?,
             signing_in: signed_out && matches!(*sign_in, SignIn::Running(_)),
             sign_in_failed: signed_out && matches!(*sign_in, SignIn::Failed),
+            sandbox: *lock(&self.sandbox),
             state,
         })
     }
@@ -221,6 +227,7 @@ impl Program {
     async fn check(&self) -> Result<(), Refused> {
         let mut checked = self.checked.lock().await;
         self.note(AgentState::Checking);
+        *lock(&self.sandbox) = None;
         let result = self.look().await;
         *checked = Some(Instant::now());
         result
@@ -244,6 +251,11 @@ impl Program {
             Err(AgentError::NotFound) if path.is_some() => self.at(None).probe().await,
             result => result,
         };
+        let is_there = matches!(state, Ok(_) | Err(AgentError::NotSignedIn));
+        if is_there && lock(&self.sandbox).is_none() {
+            // Why it does not work is kept for whoever looks.
+            let _ = self.try_sandbox().await;
+        }
         self.note(match state {
             Ok(info) => {
                 self.forget_failed_sign_in();
@@ -255,6 +267,23 @@ impl Program {
             Err(error) => AgentState::Problem(error),
         });
         Ok(())
+    }
+
+    /// Tries it right now.
+    pub async fn try_sandbox(&self) -> Result<(), AgentError> {
+        let result = self.current().await.check_sandbox().await;
+        self.note_sandbox(&result);
+        result
+    }
+
+    fn note_sandbox<T>(&self, result: &Result<T, AgentError>) {
+        let known = match result {
+            Ok(_) => Ok(()),
+            Err(AgentError::NoSandbox(why)) => Err(*why),
+            // Something else went wrong, which says nothing about it.
+            Err(_) => return,
+        };
+        *lock(&self.sandbox) = Some(known);
     }
 
     /// Checks again if the owner may have solved the problem elsewhere.
@@ -349,14 +378,23 @@ impl Agent for Program {
         self.current().await.probe().await
     }
 
+    async fn check_sandbox(&self) -> Result<(), AgentError> {
+        self.current().await.check_sandbox().await
+    }
+
     async fn run(
         &self,
-        request: RunRequest,
+        mut request: RunRequest,
         host: Arc<dyn RunHost>,
         cancel: CancellationToken,
     ) -> Result<RunOutcome, AgentError> {
+        scope::confirm(&mut request, &self.data).await?;
         let agent = self.current().await;
+        let sandboxed = request.sandbox.is_some();
         let result = agent.run(request, host, cancel).await;
+        if sandboxed {
+            self.note_sandbox(&result);
+        }
         // A run tells more reliably than a check whether the agent works.
         match &result {
             Err(
@@ -380,7 +418,8 @@ pub(crate) struct Programs([Arc<Program>; 2]);
 impl Programs {
     pub fn new(
         store: &Arc<Store>,
-        approver: &std::path::Path,
+        approver: &Path,
+        data: &Path,
         fakes: Option<[Arc<dyn Agent>; 2]>,
     ) -> Self {
         Self(AgentKind::ALL.map(|kind| {
@@ -388,8 +427,10 @@ impl Programs {
                 kind,
                 store: store.clone(),
                 approver: approver.into(),
+                data: data.into(),
                 fake: fakes.as_ref().map(|fakes| fakes[kind as usize].clone()),
                 state: Mutex::new(AgentState::Checking),
+                sandbox: Mutex::default(),
                 checked: tokio::sync::Mutex::default(),
                 sign_in: Mutex::default(),
                 added: AtomicBool::new(false),
@@ -470,6 +511,7 @@ impl Engine {
             .await
             .map_err(|error| Refused::Invalid(homepigeon_broker::agent_error(&error)))?;
         program.save_path(&info).await?;
+        let _ = program.try_sandbox().await;
         program.note(AgentState::Ready(info));
         Ok(())
     }

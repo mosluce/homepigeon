@@ -22,10 +22,11 @@ use std::{
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-pub use agents::{AgentProfile, Choice, Removal, Saved};
+pub use agents::{AgentProfile, Choice, Removal, Saved, Scope};
 pub use approvals::{Grant, PendingApproval};
 pub use events::{Queueing, StoredEvent};
 pub use history::{Cleaned, Retention};
+pub use homepigeon_core::agent::SharedFolder;
 pub use line_accounts::{LEGACY_ACCOUNT, LineAccount, Linked, Note};
 pub use outbox::{Claimed, Delivery};
 pub use owner::{Gatekeeper, PAIRED_ACTION, PairingStatus, StartPairingError};

@@ -164,7 +164,7 @@ impl Fixture {
         let store = Store::open(dir.path()).unwrap();
         let a = link(&store, "line");
         store.change_agent(a, "a", Path::new("/work")).unwrap();
-        let b = match store.add_agent("b", "claude", Path::new("/work")) {
+        let b = match store.add_agent("b", "claude", Path::new("/work"), false) {
             Ok(Saved::Done(id)) => id,
             other => panic!("{other:?}"),
         };
@@ -279,7 +279,7 @@ fn a_change_that_fails_halfway_changes_nothing() {
 fn names_are_unique_and_the_agent_in_use_stays() {
     let f = Fixture::new();
     let dir = Path::new("/other");
-    let taken = f.store.add_agent("A", "codex", dir).unwrap();
+    let taken = f.store.add_agent("A", "codex", dir, false).unwrap();
     assert_eq!(taken, Saved::NameTaken);
     assert_eq!(
         f.store.change_agent(f.b, "a", dir).unwrap(),
@@ -304,6 +304,200 @@ fn names_are_unique_and_the_agent_in_use_stays() {
     assert_eq!(history[0].agent.as_deref(), Some("a"));
     assert!(history[0].agent_removed);
     // A later agent never gets the old id.
-    let next = f.store.add_agent("c", "claude", dir).unwrap();
+    let next = f.store.add_agent("c", "claude", dir, false).unwrap();
     assert!(matches!(next, Saved::Done(id) if id > f.b));
+}
+
+fn scope(folders: &[(&str, bool)]) -> Scope {
+    let folder = |(path, writable): &(&str, bool)| SharedFolder {
+        path: path.into(),
+        writable: *writable,
+    };
+    Scope {
+        sandbox: true,
+        folders: folders.iter().map(folder).collect(),
+    }
+}
+
+#[test]
+fn an_upgrade_leaves_the_agents_without_a_sandbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_with(dir.path(), &migrate::MIGRATIONS[..4]).unwrap();
+    let agent = "INSERT INTO agents (name, kind, working_dir, created_at, yolo)
+                 VALUES ('a', 'claude', '/work', 1, 1);
+                 INSERT INTO channel_agents VALUES ('line', 1, 3);";
+    store.connection().execute_batch(agent).unwrap();
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    let agent = store.channel_agent(&line()).unwrap().unwrap();
+    assert_eq!((agent.name.as_str(), agent.yolo), ("a", true));
+    assert_eq!(agent.scope, Scope::default());
+    // What was not told yet still means the same.
+    let told = "SELECT stopped_runs || ',' || narrowed FROM channel_agents";
+    assert_eq!(texts(&store, told), ["3,0"]);
+}
+
+#[test]
+fn a_failed_upgrade_to_the_sandbox_leaves_the_agents() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_with(dir.path(), &migrate::MIGRATIONS[..4]).unwrap();
+    // Is in the way after the first column was added.
+    let data = "INSERT INTO agents (name, kind, working_dir, created_at)
+                VALUES ('a', 'claude', '/work', 1);
+                CREATE TABLE agent_folders (x TEXT) STRICT;";
+    store.connection().execute_batch(data).unwrap();
+    drop(store);
+    assert!(Store::open(dir.path()).is_err());
+    let store = Store::open_with(dir.path(), &migrate::MIGRATIONS[..4]).unwrap();
+    assert_eq!(texts(&store, "SELECT name FROM agents"), ["a"]);
+    let added = "SELECT name FROM pragma_table_info('agents') WHERE name = 'sandbox'";
+    assert!(texts(&store, added).is_empty());
+    assert_eq!(migrate::backups(dir.path()).unwrap().len(), 1);
+}
+
+#[test]
+fn only_less_than_before_is_narrower() {
+    let off = Scope::default();
+    let shut_off = |folders| Scope {
+        sandbox: false,
+        ..scope(folders)
+    };
+    let (read, write) = (&[("/a", false)], &[("/a", true)]);
+    for (before, after, narrower) in [
+        (off.clone(), scope(&[]), true),
+        // Folders do nothing without the sandbox.
+        (shut_off(write), scope(write), true),
+        (shut_off(write), off.clone(), false),
+        (scope(write), off, false),
+        (scope(&[]), scope(read), false),
+        (scope(read), scope(write), false),
+        (scope(write), scope(read), true),
+        (scope(read), scope(&[]), true),
+        (scope(read), scope(&[("/b", true)]), true),
+        (scope(read), scope(&[("/a", false), ("/b", true)]), false),
+    ] {
+        let found = after.is_narrower_than(&before);
+        assert_eq!(found, narrower, "{before:?} to {after:?}");
+    }
+}
+
+#[test]
+fn folders_belong_to_one_agent_and_go_with_it() {
+    let f = Fixture::new();
+    let set = |id, scope: &Scope| f.store.set_scope(id, scope, false).unwrap();
+    let both = scope(&[("/b 'x' 中", true), ("/a", false)]);
+    assert_eq!(set(f.b, &both), Choice::Changed(0));
+    let sorted = scope(&[("/a", false), ("/b 'x' 中", true)]);
+    let found = |id| f.store.agent(id).unwrap().unwrap().scope;
+    assert_eq!(found(f.b), sorted);
+    assert_eq!(found(f.a), Scope::default());
+    let all = f.store.agents().unwrap();
+    assert_eq!(all[1].scope, sorted);
+    // Another order is no change.
+    assert_eq!(set(f.b, &both), Choice::Same);
+    assert_eq!(set(99, &both), Choice::Gone);
+    // Other changes keep it.
+    f.store.change_agent(f.b, "c", Path::new("/new")).unwrap();
+    assert_eq!(found(f.b), sorted);
+    // The same path twice is a mistake, and nothing of it is saved.
+    let twice = scope(&[("/x", false), ("/x", true)]);
+    assert!(f.store.set_scope(f.b, &twice, true).is_err());
+    assert_eq!(found(f.b), sorted);
+
+    assert_eq!(f.store.remove_agent(f.b).unwrap(), Removal::Removed);
+    assert!(texts(&f.store, "SELECT path FROM agent_folders").is_empty());
+}
+
+#[test]
+fn less_to_see_stops_the_work_in_every_channel() {
+    let f = Fixture::new();
+    let other = ChannelId::new("other");
+    link(&f.store, "other");
+    f.store.choose_agent(&other, f.a, true).unwrap();
+    link(&f.store, "third");
+    // So that what is left to tell is only about the sandbox.
+    let told = "UPDATE channel_agents SET stopped_runs = NULL";
+    f.store.connection().execute(told, []).unwrap();
+    f.store
+        .connection()
+        .execute_batch(
+            "INSERT INTO sessions VALUES ('line', 'me', 's1', '/work', 1);
+             INSERT INTO sessions VALUES ('other', 'me', 's2', '/work', 1);
+             INSERT INTO sessions VALUES ('third', 'me', 's3', '/work', 1);",
+        )
+        .unwrap();
+    let running = f.queue(1);
+    f.start();
+    f.queue(2);
+    let sessions = || texts(&f.store, "SELECT session_id FROM sessions ORDER BY 1");
+
+    let narrow = scope(&[("/shared", true)]);
+    let set = |scope: &Scope, consent| f.store.set_scope(f.a, scope, consent).unwrap();
+    assert_eq!(set(&narrow, false), Choice::WouldStop(2));
+    assert!(f.store.is_running(running).unwrap());
+    assert_eq!(sessions(), ["s1", "s2", "s3"]);
+    assert!(!f.store.agent(f.a).unwrap().unwrap().scope.sandbox);
+
+    assert_eq!(set(&narrow, true), Choice::Changed(2));
+    assert!(!f.store.is_running(running).unwrap());
+    // The third is answered by another agent.
+    assert_eq!(sessions(), ["s3"]);
+    assert!(f.store.start_next_run(&line()).unwrap().is_none());
+
+    let next = f.queue(3);
+    let run = f.start();
+    assert_eq!((run.took_over, run.narrowed), (None, Some(2)));
+    assert_eq!(run.agent.unwrap().scope, narrow);
+    // More to see leaves the run and the conversation alone.
+    let session = SavedSession {
+        id: SessionId::new("new"),
+        working_dir: "/work".into(),
+    };
+    f.store.set_run_session(next, &session, &[]).unwrap();
+    let wide = scope(&[("/more", false), ("/shared", true)]);
+    assert_eq!(set(&wide, false), Choice::Changed(0));
+    assert!(f.store.is_running(next).unwrap());
+    f.store.finish_run(next, RunEnd::Succeeded, "told").unwrap();
+    f.queue(4);
+    let run = f.start();
+    assert_eq!((run.took_over, run.narrowed), (None, None));
+    assert_eq!(run.session, Some(session));
+}
+
+#[test]
+fn another_agent_is_the_news_even_if_it_also_sees_less() {
+    let f = Fixture::new();
+    let told = |f: &Fixture, event| {
+        let run = f.queue(event);
+        let started = f.start();
+        f.store.finish_run(run, RunEnd::Succeeded, "told").unwrap();
+        (started.took_over, started.narrowed)
+    };
+    told(&f, 1);
+    f.choose(f.b, true);
+    f.store.set_scope(f.b, &scope(&[]), true).unwrap();
+    assert_eq!(told(&f, 2), (Some(0), None));
+
+    f.queue(3);
+    f.store
+        .set_scope(f.b, &scope(&[("/a", true)]), true)
+        .unwrap();
+    f.store.set_scope(f.b, &scope(&[]), true).unwrap();
+    f.choose(f.a, true);
+    assert_eq!(told(&f, 4), (Some(1), None));
+}
+
+#[test]
+fn a_scope_that_fails_halfway_changes_nothing() {
+    let f = Fixture::new();
+    let run = f.queue(1);
+    f.start();
+    let trouble = "CREATE TRIGGER trouble BEFORE INSERT ON agent_folders
+                   BEGIN SELECT RAISE(ABORT, 'trouble'); END";
+    f.store.connection().execute(trouble, []).unwrap();
+    let narrow = scope(&[("/a", false)]);
+    assert!(f.store.set_scope(f.a, &narrow, true).is_err());
+    assert!(f.store.is_running(run).unwrap());
+    let agent = f.store.agent(f.a).unwrap().unwrap();
+    assert_eq!(agent.scope, Scope::default());
 }

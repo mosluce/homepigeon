@@ -110,7 +110,7 @@ fn line() -> ChannelId {
 /// Adds an official account with the given id.
 fn link(store: &Store, id: &ChannelId) {
     let Saved::Done(agent) = store
-        .add_agent(id.as_str(), "claude", Path::new("/work"))
+        .add_agent(id.as_str(), "claude", Path::new("/work"), false)
         .unwrap()
     else {
         return;

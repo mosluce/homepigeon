@@ -102,6 +102,12 @@ fn main() {
             say(&json!({ "type": "assistant", "message": {} }));
             result(false, &prompt);
         }
+        // Does what a tool, a hook or a tool server could do.
+        "shell" => {
+            let mut shell = Command::new("/bin/sh");
+            let output = shell.args(["-c", &prompt]).output().unwrap();
+            result(false, &String::from_utf8_lossy(&output.stdout));
+        }
         // Takes the prompt as a shell command that needs permission.
         "ask" | "question" => {
             let tool = if mode == "ask" {

@@ -29,7 +29,10 @@ pub fn line() -> ChannelId {
 
 /// Links an official account, whose agent has the same name.
 pub fn link(store: &Store, id: &str) -> i64 {
-    let Saved::Done(agent) = store.add_agent(id, "claude", Path::new("/work")).unwrap() else {
+    let Saved::Done(agent) = store
+        .add_agent(id, "claude", Path::new("/work"), false)
+        .unwrap()
+    else {
         panic!("the name is taken");
     };
     let account = LineAccount {
@@ -693,7 +696,7 @@ mod inbox {
         let store = Store::open(dir.path()).unwrap();
         let mut agents = Vec::new();
         for name in ["a", "b"] {
-            store.add_agent(name, "claude", dir.path()).unwrap();
+            store.add_agent(name, "claude", dir.path(), false).unwrap();
             agents.push(store.agents().unwrap().pop().unwrap());
         }
         let (agent, other) = (agents[0].id, agents[1].id);

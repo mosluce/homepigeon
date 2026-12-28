@@ -8,6 +8,7 @@ use homepigeon_store::{AgentProfile, Removal, Saved, Store};
 use crate::{
     AgentKind, DirReport, Engine, Refused,
     platform::{AGENT_KIND, active_kind},
+    scope::{check_overlap, look_at},
 };
 
 const MAX_NAME: usize = 40;
@@ -21,15 +22,34 @@ pub enum Which {
     Existing(i64),
 }
 
+/// Whether an agent will be in the sandbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Offer {
+    /// It exists, and this stays as it is.
+    Keeps(bool),
+    /// It is new, and gets the sandbox unless the owner does not want that.
+    Possible,
+    /// It is new and gets none, for this reason.
+    Impossible(String),
+}
+
+/// What the owner has to know before an agent is saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentReport {
+    pub kind: AgentKind,
+    /// `None` if the directory stays the same.
+    pub dir: Option<DirReport>,
+    pub sandbox: Offer,
+}
+
 impl Engine {
-    /// What the owner has to know before the agent is saved. Finds mistakes
-    /// before that. Holds no report if the directory stays the same.
+    /// Finds mistakes before the agent is saved.
     pub async fn inspect_agent(
         &self,
         which: Which,
         name: &str,
         dir: &str,
-    ) -> Result<(AgentKind, Option<DirReport>), Refused> {
+    ) -> Result<AgentReport, Refused> {
         let agents = self.db(Store::agents).await?;
         let (kind, before) = match which {
             Which::First => (self.first_kind().await?, None),
@@ -50,14 +70,43 @@ impl Engine {
                 return Err(name_taken());
             }
         }
-        let report = self.inspect_dir(dir).await?;
+        let mut report = self.inspect_dir(dir).await?;
+        let sandbox = match before {
+            Some(agent) => {
+                if agent.scope.sandbox {
+                    report.path = look_at(report.path, &self.dir).await?;
+                    check_overlap(&report.path, &agent.scope)?;
+                }
+                Offer::Keeps(agent.scope.sandbox)
+            }
+            None => match self.may_confine(kind, &report.path).await {
+                Ok(real) => {
+                    report.path = real;
+                    Offer::Possible
+                }
+                Err(reason) => Offer::Impossible(reason),
+            },
+        };
         let same = before.is_some_and(|agent| agent.working_dir == report.path);
-        Ok((kind, (!same).then_some(report)))
+        Ok(AgentReport {
+            kind,
+            dir: (!same).then_some(report),
+            sandbox,
+        })
     }
 
     /// Only call this after the owner saw the report and agreed.
-    pub async fn save_agent(&self, which: Which, name: &str, dir: &str) -> Result<(), Refused> {
-        let dir = self.inspect_dir(dir).await?.path;
+    /// `sandbox` is what they chose for a new agent. Without a choice it gets
+    /// one if possible.
+    pub async fn save_agent(
+        &self,
+        which: Which,
+        name: &str,
+        dir: &str,
+        sandbox: Option<bool>,
+    ) -> Result<(), Refused> {
+        let _alone = self.scopes.lock().await;
+        let mut dir = self.inspect_dir(dir).await?.path;
         let (kind, name) = match which {
             Which::First => {
                 let kind = self.first_kind().await?;
@@ -67,11 +116,26 @@ impl Engine {
             Which::Existing(_) => (None, check_name(name)?),
         };
         let name = name.to_string();
+        let mut confined = false;
+        if let Which::Existing(id) = which {
+            let agent = self.db(move |store| store.agent(id)).await?;
+            let scope = agent.ok_or_else(gone)?.scope;
+            if scope.sandbox {
+                dir = look_at(dir, &self.dir).await?;
+                check_overlap(&dir, &scope)?;
+            }
+        } else if let Some(kind) = kind.filter(|_| sandbox != Some(false)) {
+            match self.may_confine(kind, &dir).await {
+                Ok(real) => (dir, confined) = (real, true),
+                Err(reason) if sandbox == Some(true) => return Err(Refused::Invalid(reason)),
+                Err(_) => {}
+            }
+        }
         let saved = self
             .db(move |store| match (which, kind) {
                 (Which::Existing(id), _) => store.change_agent(id, &name, &dir),
                 (_, Some(kind)) => {
-                    let saved = store.add_agent(&name, kind.as_str(), &dir)?;
+                    let saved = store.add_agent(&name, kind.as_str(), &dir, confined)?;
                     // The setup is past this.
                     store.set_setting(AGENT_KIND, "")?;
                     Ok(saved)

@@ -9,7 +9,7 @@ use homepigeon_core::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{AgentProfile, Result, Store, unix_millis};
+use crate::{AgentProfile, Result, Store, agents, unix_millis};
 
 /// Takes the run's id, the text and the time.
 pub(crate) const ADD_RUN_MESSAGE: &str = "
@@ -36,6 +36,8 @@ pub struct StartedRun {
     /// The owner does not know yet that this agent took over from another
     /// one: how many runs that stopped.
     pub took_over: Option<u32>,
+    /// The same, if the agent is no other one but sees less than before.
+    pub narrowed: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,17 +65,15 @@ impl Store {
     pub fn start_next_run(&self, channel: &ChannelId) -> Result<Option<StartedRun>> {
         let mut connection = self.connection();
         let transaction = connection.transaction()?;
-        let next = transaction
+        let mut next = transaction
             .query_row(
                 "SELECT runs.id, runs.channel_id, runs.chat_id, events.body,
                         sessions.session_id, sessions.working_dir,
-                        agents.id, agents.name, agents.kind, agents.working_dir,
-                        channel_agents.stopped_runs, agents.yolo
+                        runs.agent_id, channel_agents.stopped_runs, channel_agents.narrowed
                  FROM runs
                  JOIN events ON events.id = runs.event_id
                  LEFT JOIN sessions ON sessions.channel_id = runs.channel_id
                                    AND sessions.chat_id = runs.chat_id
-                 LEFT JOIN agents ON agents.id = runs.agent_id
                  LEFT JOIN channel_agents ON channel_agents.channel_id = runs.channel_id
                                          AND channel_agents.agent_id = runs.agent_id
                  WHERE runs.state = 'queued' AND runs.channel_id = ?1
@@ -82,7 +82,10 @@ impl Store {
                 |row| {
                     let session: Option<String> = row.get(4)?;
                     let working_dir: Option<String> = row.get(5)?;
-                    Ok(StartedRun {
+                    let agent: Option<i64> = row.get(6)?;
+                    let stopped: Option<u32> = row.get(7)?;
+                    let narrowed = row.get::<_, Option<bool>>(8)?.unwrap_or_default();
+                    let run = StartedRun {
                         id: row.get(0)?,
                         channel: ChannelId::new(row.get::<_, String>(1)?),
                         chat: ChatId::new(row.get::<_, String>(2)?),
@@ -93,22 +96,18 @@ impl Store {
                             id: SessionId::new(id),
                             working_dir: dir.into(),
                         }),
-                        agent: match row.get::<_, Option<i64>>(6)? {
-                            Some(id) => Some(AgentProfile {
-                                id,
-                                name: row.get(7)?,
-                                kind: row.get(8)?,
-                                working_dir: PathBuf::from(row.get::<_, String>(9)?),
-                                yolo: row.get(11)?,
-                            }),
-                            None => None,
-                        },
-                        took_over: row.get(10)?,
-                    })
+                        agent: None,
+                        took_over: stopped.filter(|_| !narrowed),
+                        narrowed: stopped.filter(|_| narrowed),
+                    };
+                    Ok((run, agent))
                 },
             )
             .optional()?;
-        if let Some(run) = &next {
+        if let Some((run, agent)) = &mut next {
+            if let Some(agent) = *agent {
+                run.agent = agents::find(&transaction, agent)?;
+            }
             transaction.execute(
                 "UPDATE runs SET state = 'running', started_at = ?2 WHERE id = ?1",
                 params![run.id, unix_millis(SystemTime::now())],
@@ -120,7 +119,7 @@ impl Store {
             )?;
         }
         transaction.commit()?;
-        Ok(next)
+        Ok(next.map(|(run, _)| run))
     }
 
     /// Whether the run is still wanted. It is not after its owner left.
@@ -196,7 +195,7 @@ impl Store {
         if end != RunEnd::Interrupted {
             // The message told that its agent took over.
             transaction.execute(
-                "UPDATE channel_agents SET stopped_runs = NULL
+                "UPDATE channel_agents SET stopped_runs = NULL, narrowed = 0
                  WHERE (channel_id, agent_id) IN
                        (SELECT channel_id, agent_id FROM runs WHERE id = ?1)",
                 [run],

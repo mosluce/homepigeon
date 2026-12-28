@@ -36,6 +36,8 @@ pub struct Server {
     /// Several questions can be open at once.
     questions: JoinSet<Value>,
     pub turn: Turn,
+    /// Needed for permissions of our own.
+    pub experimental: bool,
 }
 
 impl Server {
@@ -71,6 +73,7 @@ impl Server {
             host,
             questions: JoinSet::new(),
             turn: Turn::default(),
+            experimental: false,
         })
     }
 
@@ -81,17 +84,25 @@ impl Server {
         }
     }
 
-    /// Introduces the broker and checks that the user is signed in.
-    pub async fn greet(&mut self) -> Result<(), AgentError> {
+    /// Introduces the broker, which has to come first.
+    pub async fn hello(&mut self) -> Result<(), AgentError> {
         let client = json!({
             "name": "homepigeon",
             "title": "homepigeon",
             "version": env!("CARGO_PKG_VERSION"),
         });
-        self.call("initialize", json!({ "clientInfo": client }))
+        let capabilities = json!({ "experimentalApi": self.experimental });
+        let hello = json!({ "clientInfo": client, "capabilities": capabilities });
+        self.call("initialize", hello)
             .await?
             .map_err(|reason| failed(&reason))?;
         self.send(&json!({ "method": "initialized" }));
+        Ok(())
+    }
+
+    /// Introduces the broker and checks that the user is signed in.
+    pub async fn greet(&mut self) -> Result<(), AgentError> {
+        self.hello().await?;
         let account = self
             .call("account/read", json!({}))
             .await?

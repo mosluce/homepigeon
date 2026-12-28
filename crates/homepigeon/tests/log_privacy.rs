@@ -66,6 +66,7 @@ fn domain_objects_are_redacted_at_every_level() {
             prompt: private(),
             working_dir: ".".into(),
             resume: None,
+            sandbox: None,
         };
         tracing::info!(?request);
         let outcome = RunOutcome {

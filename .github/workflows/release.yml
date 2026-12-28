@@ -72,6 +72,16 @@ jobs:
           targets: ${{ matrix.target }}
       - if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      # The same as in ci.yml, for the tests of the sandbox.
+      - name: let the sandbox work (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y -qq bubblewrap apparmor-profiles
+          profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          if [ -f "$profile" ]; then
+            sudo cp "$profile" /etc/apparmor.d/
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          fi
       - run: cargo test --workspace --locked --no-fail-fast --target "$TARGET"
       # On its own, because the tests turn on features that do not belong in it.
       - run: cargo build --release --locked --package homepigeon --target "$TARGET"

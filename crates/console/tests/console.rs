@@ -7,6 +7,7 @@ mod fake_menus;
 use std::{
     collections::HashMap,
     io::{self, Write},
+    path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -27,7 +28,8 @@ use homepigeon_autostart::Autostart;
 use homepigeon_console::Console;
 use homepigeon_core::{
     agent::{
-        Agent, AgentError, AgentInfo, ApprovalId, ApprovalRequest, RunHost, RunOutcome, RunRequest,
+        Agent, AgentError, AgentInfo, ApprovalId, ApprovalRequest, Confinement, NoSandbox, RunHost,
+        RunOutcome, RunRequest,
     },
     sensitive::Sensitive,
     testing::{FakeAgent, FakeTunnel},
@@ -35,7 +37,7 @@ use homepigeon_core::{
 };
 use homepigeon_engine::{Engine, Fakes};
 use homepigeon_store::{
-    Store,
+    Scope, Store,
     secrets::{SecretError, SecretName, SecretStore},
 };
 use reqwest::{Client, RequestBuilder, Response};
@@ -521,7 +523,9 @@ impl Fixture {
     async fn wait_for(&self, path: &str, text: &str) -> String {
         let since = Instant::now();
         loop {
-            let page = self.page(path).await;
+            // A run is there only shortly after the message was taken.
+            let response = self.get(path).header("cookie", &self.cookie).send().await;
+            let page = response.unwrap().text().await.unwrap();
             if page.contains(text) {
                 return page;
             }
@@ -2132,4 +2136,435 @@ async fn each_account_has_its_own_way_and_page() {
     let install = [("action", "install"), ("from", "settings")];
     let page = f.act_for(&f.second, "rich-menu", &install).await;
     assert!(page.contains("<h1>&#60;i&#62;Crow") && page.contains("圖文選單已啟用"));
+}
+
+/// Has a sandbox, as long as this is `Ok`, and notes how it was run.
+struct Boxed {
+    sandbox: Mutex<Result<(), AgentError>>,
+    /// The prompt, whether it continued a conversation, and what it saw.
+    runs: Mutex<Vec<(String, bool, Option<Confinement>)>>,
+}
+
+impl Boxed {
+    fn new(sandbox: Result<(), NoSandbox>) -> Arc<Self> {
+        Arc::new(Self {
+            sandbox: Mutex::new(sandbox.map_err(AgentError::NoSandbox)),
+            runs: Mutex::default(),
+        })
+    }
+
+    fn now(&self, sandbox: Result<(), NoSandbox>) {
+        *self.sandbox.lock().unwrap() = sandbox.map_err(AgentError::NoSandbox);
+    }
+
+    /// The last run: whether it continued, and the folders and their access.
+    /// `None` if it had no sandbox.
+    fn last(&self) -> (bool, Option<Vec<(PathBuf, bool)>>) {
+        let runs = self.runs.lock().unwrap();
+        let (_, resumed, sandbox) = runs.last().expect("something ran");
+        let folders = |sandbox: &Confinement| {
+            let folders = sandbox.folders.iter();
+            folders.map(|f| (f.path.clone(), f.writable)).collect()
+        };
+        (*resumed, sandbox.as_ref().map(folders))
+    }
+}
+
+#[async_trait]
+impl Agent for Boxed {
+    async fn probe(&self) -> Result<AgentInfo, AgentError> {
+        FakeAgent::default().probe().await
+    }
+
+    async fn check_sandbox(&self) -> Result<(), AgentError> {
+        self.sandbox.lock().unwrap().clone()
+    }
+
+    async fn run(
+        &self,
+        run: RunRequest,
+        host: Arc<dyn RunHost>,
+        cancel: CancellationToken,
+    ) -> Result<RunOutcome, AgentError> {
+        if run.sandbox.is_some() {
+            self.check_sandbox().await?;
+        }
+        self.runs.lock().unwrap().push((
+            run.prompt.expose().clone(),
+            run.resume.is_some(),
+            run.sandbox.clone(),
+        ));
+        Busy.run(run, host, cancel).await
+    }
+}
+
+/// An owner whose first agent works in a directory of its own, with the way
+/// that the setup offers, and the directories `work`, `docs` and `docs/deep`.
+async fn boxed(agent: Arc<Boxed>) -> (Fixture, tempfile::TempDir, PathBuf) {
+    let tunnel = FakeTunnel {
+        public_url: "https://fake.example".into(),
+    };
+    let f = Fixture::with(agent, keychain(), Arc::new(tunnel)).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("work")).unwrap();
+    std::fs::create_dir_all(dir.path().join("docs/deep")).unwrap();
+    let root = real(dir.path());
+    f.begin().await;
+    let work = root.join("work");
+    let work = work.to_str().unwrap();
+    let page = f.act("working-dir", &[("path", work)]).await;
+    assert!(page.contains("確認工作目錄"), "{page}");
+    // Whatever the page offers, nothing is chosen here.
+    f.act("working-dir", &[("path", work), ("confirmed", "yes")])
+        .await;
+    let line = [("channel_secret", SECRET), ("access_token", TOKEN)];
+    f.act("line", &line).await;
+    f.act("public", &[("kind", "quick"), ("port", "0")]).await;
+    f.wait_for("setup", "配對你的 LINE 帳號").await;
+    f.pair("me").await;
+    f.wait_for("setup", "設定完成").await;
+    (f, dir, root)
+}
+
+/// As the engine saves it.
+fn real(path: &Path) -> PathBuf {
+    let real = path.canonicalize().unwrap();
+    let text = real.to_str().unwrap();
+    text.strip_prefix(r"\\?\").unwrap_or(text).into()
+}
+
+fn is_on(page: &str) -> bool {
+    let (_, section) = page.split_once("<section id=\"sandbox\">").unwrap();
+    let (_, switch) = section.split_once("aria-checked=\"").unwrap();
+    switch.starts_with("true")
+}
+
+const PAGE: &str = "agent?agent=1";
+
+impl Fixture {
+    async fn scope(&self) -> Scope {
+        let o = self.engine.overview().await.unwrap();
+        o.agents[0].scope.clone()
+    }
+
+    async fn folder(&self, action: &str, path: &Path) -> String {
+        let path = path.to_str().unwrap();
+        let form = [("agent", "1"), ("path", path), ("action", action)];
+        self.act("folder", &form).await
+    }
+
+    /// Sends a message, and waits until it was answered.
+    async fn ask(&self, run: u32, text: &str) {
+        self.say("me", text).await;
+        self.wait_for(&format!("run?id={run}"), "<p>完成").await;
+    }
+}
+
+#[tokio::test]
+async fn a_new_agent_sees_only_its_directory_and_what_is_shared() {
+    let agent = Boxed::new(Ok(()));
+    let (f, _dir, root) = boxed(agent.clone()).await;
+    assert!(f.scope().await.sandbox);
+    let page = f.page(PAGE).await;
+    assert!(is_on(&page) && page.contains("還沒有共享資料夾"));
+    assert!(page.contains("不會防止 agent 把看得到的內容傳到網路"));
+    assert!(!page.contains("這個 agent 沒有沙箱"));
+    let settings = f.page("settings").await;
+    assert!(settings.contains("<span class=\"ok\">使用沙箱</span>"));
+    assert!(!settings.contains("沒有沙箱"));
+    f.ask(1, "one").await;
+    assert_eq!(agent.last(), (false, Some(vec![])));
+
+    // Mistakes are shown at the field, with what was typed.
+    let docs = root.join("docs");
+    for (path, problem) in [
+        (root.join("gone"), "找不到這個資料夾"),
+        (root.join("work"), "在工作目錄裡面"),
+        (f.dir.path().into(), "homepigeon 的資料"),
+        ("relative".into(), "絕對路徑"),
+    ] {
+        let page = f.folder("add", &path).await;
+        let wrong = page
+            .split_once("id=\"wrong-folder-path\"")
+            .expect(problem)
+            .1;
+        assert!(wrong.split_once("</span>").unwrap().0.contains(problem));
+        assert!(page.contains("aria-describedby=\"wrong-folder-path\""));
+    }
+    assert!(f.scope().await.folders.is_empty());
+
+    // Seeing more does not interrupt the conversation, and is read-only.
+    let page = f.folder("add", &docs).await;
+    assert!(page.contains("已新增共享資料夾") && page.contains("唯讀</small>"));
+    f.ask(2, "two").await;
+    assert_eq!(agent.last(), (true, Some(vec![(docs.clone(), false)])));
+    assert!(f.folder("add", &docs).await.contains("已經在清單裡"));
+    let page = f.folder("open", &docs).await;
+    assert!(page.contains("可以寫入</strong>"));
+    f.ask(3, "three").await;
+    assert_eq!(agent.last(), (true, Some(vec![(docs.clone(), true)])));
+    // It could be changed through the other one.
+    let page = f.folder("add", &docs.join("deep")).await;
+    assert!(page.contains("無法維持唯讀"));
+
+    // Less means another conversation.
+    let page = f.folder("close", &docs).await;
+    assert!(page.contains("下一則訊息會開始新的對話"));
+    f.ask(4, "four").await;
+    assert_eq!(agent.last(), (false, Some(vec![(docs.clone(), false)])));
+    f.ask(5, "five").await;
+    assert!(agent.last().0);
+    f.folder("remove", &docs).await;
+    f.ask(6, "six").await;
+    assert_eq!(agent.last(), (false, Some(vec![])));
+    assert!(docs.is_dir());
+    let page = f.folder("remove", &docs).await;
+    assert!(page.contains("已經不在清單裡"));
+}
+
+#[tokio::test]
+async fn a_shared_folder_is_chosen_without_typing_its_path() {
+    let (f, _dir, root) = boxed(Boxed::new(Ok(()))).await;
+    assert!(f.page(PAGE).await.contains("&amp;agent=1&amp;shared=1\""));
+    let docs = root.join("docs");
+    let docs = docs.to_str().unwrap();
+    let encoded: String = docs.bytes().map(|b| format!("%{b:02x}")).collect();
+    let page = f
+        .page(&format!("folders?path={encoded}&agent=1&shared=1"))
+        .await;
+    assert!(page.contains("選擇共享資料夾</h1>"));
+    assert!(page.contains("<form method=\"post\" action=\"folder\">"));
+    assert!(page.contains("name=\"action\" value=\"add\""));
+    // It stays the same choice on the way.
+    assert!(
+        page.contains("&#38;agent=1&#38;shared=1\">deep</a>"),
+        "{page}"
+    );
+    assert!(page.contains("href=\"agent?agent=1#sandbox\">取消"));
+    let form = [
+        ("agent", "1"),
+        ("shared", "1"),
+        ("path", docs),
+        ("action", "add"),
+    ];
+    assert!(f.act("folder", &form).await.contains("唯讀</small>"));
+
+    // Other agents do not get it, but it is suggested.
+    let work = root.join("work");
+    let new = [
+        ("name", "B"),
+        ("kind", "claude"),
+        ("path", work.to_str().unwrap()),
+    ];
+    let page = f.act("working-dir", &new).await;
+    assert!(page.contains("name=\"sandbox\" value=\"on\" checked"));
+    let mut without = new.to_vec();
+    without.extend([("confirmed", "yes"), ("sandbox", "off")]);
+    f.act("working-dir", &without).await;
+    let o = f.engine.overview().await.unwrap();
+    assert!(!o.agents[1].scope.sandbox && o.agents[1].scope.folders.is_empty());
+    let page = f.page("agent?agent=2").await;
+    assert!(page.contains("這個 agent 沒有沙箱") && !is_on(&page));
+    f.act("sandbox", &[("agent", "2"), ("sandbox", "on")]).await;
+    let page = f.page("agent?agent=2").await;
+    assert!(is_on(&page) && page.contains(&format!("<option value=\"{docs}\">")));
+}
+
+#[tokio::test]
+async fn seeing_less_stops_the_work_only_after_the_owner_agreed() {
+    let agent = Boxed::new(Ok(()));
+    let (f, _dir, root) = boxed(agent.clone()).await;
+    let docs = root.join("docs");
+    f.folder("add", &docs).await;
+    f.link_second("1").await;
+    f.say("me", "slow one").await;
+    f.wait_for("status", "slow one").await;
+    f.say_to(&f.second, "me", "slow two").await;
+    f.wait_for("status", "slow two").await;
+
+    let page = f.folder("remove", &docs).await;
+    assert!(page.contains("還有 2 個工作沒有完成"), "{page}");
+    // What the page sends again.
+    assert!(page.contains("name=\"action\" value=\"remove\""));
+    assert_eq!(f.scope().await.folders.len(), 1);
+    assert_eq!(f.engine.overview().await.unwrap().running.len(), 2);
+
+    // Seeing more leaves them alone.
+    f.folder("open", &docs).await;
+    assert_eq!(f.engine.overview().await.unwrap().running.len(), 2);
+
+    let path = docs.to_str().unwrap();
+    let agreed = [
+        ("agent", "1"),
+        ("path", path),
+        ("action", "remove"),
+        ("confirmed", "yes"),
+    ];
+    let page = f.act("folder", &agreed).await;
+    assert!(page.contains("並停止 2 個工作"));
+    // The agent only ends when it is stopped, and the next one waits for that.
+    for (line, run) in [(&f.line, 3), (&f.second, 4)] {
+        f.say_to(line, "me", "next").await;
+        f.wait_for(&format!("run?id={run}"), "<p>完成").await;
+        assert_eq!(agent.last(), (false, Some(vec![])));
+        f.replied(line, "看得到的範圍").await;
+        let replies = line.lock().unwrap().replies.join("");
+        assert!(!replies.contains("docs"), "{replies}");
+    }
+}
+
+#[tokio::test]
+async fn any_change_ends_the_hour_but_not_the_yolo_mode() {
+    let agent = Boxed::new(Ok(()));
+    let (f, _dir, root) = boxed(agent.clone()).await;
+    f.say("me", "ask-1").await;
+    f.wait_for("status", "允許這一次").await;
+    f.tap("me", "allow-hour:ask-1").await;
+    f.wait_for("run?id=1", "ask-1 (ran)").await;
+    assert!(f.page("status").await.contains("接下來 60 分鐘內"));
+    // Allowed without asking, it is still in the sandbox.
+    f.say("me", "ask-2").await;
+    f.wait_for("run?id=2", "ask-2 (ran)").await;
+    assert_eq!(agent.last().1, Some(vec![]));
+    const ENDED: &str = "先前的「1 小時內都允許」已結束";
+    let page = f.folder("add", &root.join("gone")).await;
+    assert!(!page.contains(ENDED));
+    let page = f.folder("add", &root.join("docs")).await;
+    assert!(page.contains(ENDED));
+    // There is nothing left to end.
+    let page = f.folder("open", &root.join("docs")).await;
+    assert!(!page.contains(ENDED));
+    f.folder("close", &root.join("docs")).await;
+    assert!(!f.page("status").await.contains("ask-again"));
+    f.say("me", "ask-3").await;
+    f.wait_for("status", "允許這一次").await;
+    f.act("decide", &[("id", "ask-3"), ("decision", "allow")])
+        .await;
+    f.wait_for("run?id=3", "ask-3 (ran)").await;
+
+    // Turning it off says what that means, the more so with the yolo mode.
+    let off = [("agent", "1"), ("sandbox", "off")];
+    let page = f.act("sandbox", &off).await;
+    assert!(page.contains("可能讀得到這台電腦上") && !page.contains("yolo"));
+    assert!(f.scope().await.sandbox);
+    f.act("yolo", &[("agent", "1"), ("yolo", "on")]).await;
+    let page = f.act("sandbox", &off).await;
+    assert!(page.contains("yolo 模式也開啟中") && page.contains("不經詢問"));
+    assert!(f.scope().await.sandbox);
+    let agreed = [off[0], off[1], ("confirmed", "yes")];
+    let page = f.act("sandbox", &agreed).await;
+    assert!(!is_on(&page) && page.contains("已關閉沙箱。從下一個工作開始生效。"));
+    assert!(page.contains("name=\"yolo\" value=\"on\" aria-describedby=\"yolo-note\" checked"));
+    f.say("me", "ask-4").await;
+    f.wait_for("run?id=4", "ask-4 (ran)").await;
+    assert_eq!(agent.last(), (true, None));
+    let page = f.page("settings").await;
+    assert!(page.contains("沒有沙箱") && page.contains("可以在 agent 的頁面開啟沙箱"));
+    // It is no problem, just said.
+    assert_eq!(f.state().await["level"], "ok");
+
+    let page = f.act("sandbox", &[("agent", "1"), ("sandbox", "on")]).await;
+    assert!(is_on(&page) && page.contains("docs</code>"));
+    f.say("me", "ask-5").await;
+    f.wait_for("run?id=5", "ask-5 (ran)").await;
+    assert_eq!(
+        agent.last(),
+        (false, Some(vec![(root.join("docs"), false)]))
+    );
+}
+
+#[tokio::test]
+async fn without_a_sandbox_that_is_said_and_everything_else_works() {
+    for (why, reason, may_try) in [
+        (NoSandbox::Unsupported, "不支援沙箱", false),
+        (NoSandbox::NotInstalled, "sudo apt install bubblewrap", true),
+    ] {
+        let agent = Boxed::new(Err(why));
+        // This also goes through the whole setup.
+        let (f, _dir, root) = boxed(agent.clone()).await;
+        assert!(!f.scope().await.sandbox);
+        f.ask(1, "one").await;
+        assert_eq!(agent.last(), (false, None));
+        for path in ["settings", "status", PAGE] {
+            let page = f.page(path).await;
+            assert!(page.contains("沒有沙箱") && page.contains(reason), "{path}");
+        }
+        assert_eq!(f.state().await["level"], "ok");
+        let page = f.page(PAGE).await;
+        assert_eq!(page.contains("role=\"switch\""), may_try);
+        let work = root.join("work");
+        let new = [
+            ("name", "B"),
+            ("kind", "claude"),
+            ("path", work.to_str().unwrap()),
+        ];
+        let page = f.act("working-dir", &new).await;
+        assert!(page.contains("沒有沙箱：") && !page.contains("name=\"sandbox\""));
+        let on = [("agent", "1"), ("sandbox", "on")];
+        let page = f.act("sandbox", &on).await;
+        assert!(!may_try || !is_on(&page));
+        assert!(!f.scope().await.sandbox);
+
+        // Once it works, it is there after looking again.
+        agent.now(Ok(()));
+        f.act("platform", &[("kind", "claude")]).await;
+        f.wait_for(PAGE, "可以在 agent 的頁面開啟沙箱").await;
+        assert!(is_on(&f.act("sandbox", &on).await));
+    }
+}
+
+#[tokio::test]
+async fn nothing_runs_when_the_sandbox_stops_working() {
+    let agent = Boxed::new(Ok(()));
+    let (f, _dir, root) = boxed(agent.clone()).await;
+    agent.now(Err(NoSandbox::Broken));
+    f.say("me", "one").await;
+    f.reply_with("沙箱").await;
+    assert!(agent.runs.lock().unwrap().is_empty());
+    let page = f.wait_for("status", "沙箱無法使用").await;
+    assert!(page.contains("現在無法處理訊息"));
+    assert!(
+        f.page(PAGE)
+            .await
+            .contains("沙箱無法使用，不會執行任何工作")
+    );
+    assert_eq!(f.state().await["level"], "attention");
+
+    // A folder that is gone is named.
+    agent.now(Ok(()));
+    let docs = root.join("docs");
+    f.folder("add", &docs).await;
+    std::fs::rename(&docs, root.join("moved")).unwrap();
+    f.say("me", "two").await;
+    f.wait_for("run?id=2", "docs").await;
+    assert!(agent.runs.lock().unwrap().is_empty());
+    f.folder("remove", &docs).await;
+    f.ask(3, "three").await;
+    assert_eq!(agent.last().1, Some(vec![]));
+    f.wait_for("status", "已連線，等你傳訊息").await;
+}
+
+#[tokio::test]
+async fn a_directory_that_holds_too_much_gets_no_sandbox() {
+    let f = Fixture::with(
+        Boxed::new(Ok(())),
+        keychain(),
+        Arc::new(FakeTunnel {
+            public_url: "https://fake.example".into(),
+        }),
+    )
+    .await;
+    f.begin().await;
+    let data = f.dir.path().to_str().unwrap();
+    let page = f.act("working-dir", &[("path", data)]).await;
+    assert!(page.contains("沒有沙箱：") && page.contains("homepigeon 的資料"));
+    let on = [("path", data), ("confirmed", "yes"), ("sandbox", "on")];
+    let page = f.act("working-dir", &on).await;
+    assert!(page.contains("homepigeon 的資料"));
+    assert!(f.engine.overview().await.unwrap().agents.is_empty());
+    f.act("working-dir", &[("path", data), ("confirmed", "yes")])
+        .await;
+    assert!(!f.scope().await.sandbox);
+    let page = f.act("sandbox", &[("agent", "1"), ("sandbox", "on")]).await;
+    assert!(page.contains("工作目錄：") && !is_on(&page));
 }

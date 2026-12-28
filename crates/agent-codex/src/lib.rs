@@ -6,6 +6,7 @@
 
 mod locate;
 mod question;
+mod sandbox;
 mod server;
 mod turn;
 
@@ -19,7 +20,7 @@ use std::{
 
 use async_trait::async_trait;
 use homepigeon_core::{
-    agent::{Agent, AgentError, AgentInfo, RunHost, RunOutcome, RunRequest, SessionId},
+    agent::{Agent, AgentError, AgentInfo, NoSandbox, RunHost, RunOutcome, RunRequest, SessionId},
     sensitive::Sensitive,
 };
 use homepigeon_process::{parse_version, succeeds};
@@ -27,7 +28,7 @@ use serde_json::{Value, json};
 use tokio::{process::Command, time::timeout};
 use tokio_util::sync::CancellationToken;
 
-use crate::server::Server;
+use crate::{sandbox::Confined, server::Server};
 
 /// The oldest version this was tested with.
 const MIN_VERSION: [u32; 3] = [0, 180, 0];
@@ -75,15 +76,17 @@ fn command(program: &Path, directory: &Path) -> Command {
 /// questions do not apply. Reading needs no permission. Codex would also
 /// start to trust the settings inside a directory that it may write to.
 fn permissions(directory: &Path) -> Result<Value, AgentError> {
-    let directory = directory
-        .to_str()
-        .ok_or_else(|| failed("the working directory has characters that cannot be used"))?;
     Ok(json!({
-        "cwd": directory,
+        "cwd": text(directory)?,
         "sandbox": "read-only",
         "approvalPolicy": "on-request",
         "approvalsReviewer": "user",
     }))
+}
+
+fn text(path: &Path) -> Result<&str, AgentError> {
+    path.to_str()
+        .ok_or_else(|| failed("the working directory has characters that cannot be used"))
 }
 
 fn failed(reason: &str) -> AgentError {
@@ -156,20 +159,49 @@ impl Agent for CodexAgent {
         })
     }
 
+    async fn check_sandbox(&self) -> Result<(), AgentError> {
+        let program = self.program()?;
+        let confined = Confined::new(&program, None)?;
+        let command = confined.command(command(&program, &std::env::temp_dir()));
+        let mut server = Server::start(command, None)?;
+        server.experimental = true;
+        let result = async {
+            server.hello().await?;
+            confined.check(&mut server).await
+        }
+        .await;
+        server.end().await;
+        result
+    }
+
     async fn run(
         &self,
         request: RunRequest,
         host: Arc<dyn RunHost>,
         cancel: CancellationToken,
     ) -> Result<RunOutcome, AgentError> {
-        let start = command(&self.program()?, &request.working_dir);
+        let program = self.program()?;
+        let mut start = command(&program, &request.working_dir);
+        let confined = match &request.sandbox {
+            Some(sandbox) => {
+                let confined = Confined::new(&program, Some((&request.working_dir, sandbox)))?;
+                start = confined.command(start);
+                Some(confined)
+            }
+            None => None,
+        };
         let mut server = Server::start(start, Some(host.clone()))?;
+        server.experimental = confined.is_some();
         let result = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
-            result = converse(&mut server, request, &*host) => Some(result),
+            result = converse(&mut server, request, confined.as_ref(), &*host) => Some(result),
         };
         match result {
+            Some(Err(error @ AgentError::NoSandbox(_))) => {
+                server.stop().await;
+                Err(error)
+            }
             Some(result) => {
                 server.end().await;
                 result
@@ -196,10 +228,17 @@ impl Agent for CodexAgent {
 async fn converse(
     server: &mut Server,
     request: RunRequest,
+    confined: Option<&Confined>,
     host: &dyn RunHost,
 ) -> Result<RunOutcome, AgentError> {
     server.greet().await?;
-    let mut params = permissions(&request.working_dir)?;
+    let mut params = match confined {
+        Some(confined) => {
+            confined.check(server).await?;
+            confined.permissions(server, &request.working_dir).await?
+        }
+        None => permissions(&request.working_dir)?,
+    };
     let thread = if let Some(session) = &request.resume {
         params["threadId"] = session.as_str().into();
         params["excludeTurns"] = true.into();
@@ -231,6 +270,9 @@ async fn converse(
         .map_err(|reason| failed(&reason))?;
     while !server.turn.is_over() {
         server.step().await?;
+        if confined.is_some() {
+            no_servers(server)?;
+        }
     }
     // They connect during the turn, so this was not known before.
     let missing = server.turn.missing_servers();
@@ -242,6 +284,16 @@ async fn converse(
         session,
         reply: Sensitive::new(reply),
     })
+}
+
+/// Tool servers run outside of the program's sandbox, so they are all turned
+/// off. A later version could still start one from somewhere new.
+fn no_servers(server: &Server) -> Result<(), AgentError> {
+    if server.turn.has_servers() {
+        tracing::warn!("a tool server was started in spite of the sandbox");
+        return Err(AgentError::NoSandbox(NoSandbox::Broken));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

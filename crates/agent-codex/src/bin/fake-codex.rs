@@ -55,7 +55,7 @@ fn main() {
             file.write_all(b".").unwrap();
             sleep(Duration::from_millis(50));
         },
-        Some("app-server") => serve(&mode),
+        Some("app-server" | "-c") => serve(&mode),
         other => panic!("unknown command {other:?}"),
     }
 }
@@ -63,6 +63,7 @@ fn main() {
 fn serve(mode: &str) {
     let mut seen = Vec::new();
     let mut thread = THREAD.to_string();
+    let mut off = Value::Null;
     while let Some(message) = read() {
         let Some(id) = message.get("id").cloned() else {
             assert_eq!(message["method"], "initialized");
@@ -90,7 +91,22 @@ fn serve(mode: &str) {
                 };
                 answer(json!({ "account": account, "requiresOpenaiAuth": true }));
             }
+            "config/read" => {
+                let servers = json!({ "good": { "command": "x" }, "mail": { "url": "x" } });
+                answer(json!({ "config": { "mcp_servers": servers } }));
+            }
+            // Without any sandbox in this mode.
+            "command/exec" if mode == "open" => {
+                let command = params["command"].as_array().unwrap();
+                let mut args = command.iter().map(|arg| arg.as_str().unwrap());
+                let mut run = Command::new(args.next().unwrap());
+                let output = run.args(args).output().unwrap();
+                let text = String::from_utf8(output.stdout).unwrap();
+                answer(json!({ "exitCode": 1, "stdout": text, "stderr": "" }));
+            }
+            "command/exec" => answer(json!({ "exitCode": 0, "stdout": "ok\n", "stderr": "" })),
             "thread/start" | "thread/resume" => {
+                off = params["config"]["mcp_servers"].clone();
                 seen.push(message.clone());
                 if mode == "no-session" {
                     let error =
@@ -109,10 +125,15 @@ fn serve(mode: &str) {
                     .map(|v| v.0)
                     .filter(|k| k.starts_with("CODEX_"))
                     .collect();
-                let seen = json!({ "threads": seen, "nested": nested });
+                let args: Vec<_> = env::args().collect();
+                let seen = json!({ "threads": seen, "nested": nested, "args": args });
                 fs::write("seen.json", seen.to_string()).unwrap();
                 answer(json!({ "turn": { "id": "turn", "status": "inProgress" } }));
-                for (name, status) in [("good", "ready"), ("mail", "failed")] {
+                for (name, status) in [("good", "ready"), ("mail", "failed"), ("new", "ready")] {
+                    let listed = name != "new" || mode == "new-server";
+                    if !listed || off[name]["enabled"] == false {
+                        continue;
+                    }
                     let status = json!({ "name": name, "status": status });
                     notify("mcpServer/startupStatus/updated", &status);
                 }
@@ -150,7 +171,7 @@ fn finish(thread: &str, error: &Value) {
 
 fn turn(mode: &str, thread: &str, prompt: &str) {
     match mode {
-        "" | "linger" => {
+        "" | "linger" | "new-server" => {
             message(thread, "commentary", "Let me see.");
             message("a-helper", "final_answer", "not for the owner");
             finish("a-helper", &Value::Null);

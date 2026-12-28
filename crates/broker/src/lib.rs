@@ -20,8 +20,8 @@ use std::{
 use async_trait::async_trait;
 use homepigeon_core::{
     agent::{
-        ApprovalId, ApprovalRequest, Decision, Platforms, RunHost, RunRequest, SessionId,
-        ToolServer,
+        ApprovalId, ApprovalRequest, Confinement, Decision, Platforms, RunHost, RunRequest,
+        SessionId, ToolServer,
     },
     channel::{Channel, ChannelId, InboundBody, SenderId},
 };
@@ -35,7 +35,7 @@ pub use crate::{
     approval::{show_input, summary, visible},
     delivery::Push,
     grants::Allowed,
-    text::agent_error,
+    text::{agent_error, no_sandbox},
 };
 use crate::{delivery::Ticket, grants::Grants};
 
@@ -240,6 +240,22 @@ impl Broker {
         self.grants.forget(Some(agent)).await;
     }
 
+    /// Call after what an agent can see was changed. The store already ended
+    /// its runs if that is less than before, and this stops what still runs.
+    pub async fn scope_changed(&self, agent: i64) {
+        // A run that is just starting holds this until it can be stopped.
+        let current = self.current.lock().await;
+        self.grants.forget(Some(agent)).await;
+        if let Some(run) = &*current {
+            let id = run.id;
+            // If that is not known, stopping it is the safe side.
+            if !matches!(self.db(move |store| store.is_running(id)).await, Ok(true)) {
+                run.stop.cancel();
+            }
+            self.decided.send_replace(());
+        }
+    }
+
     async fn db<T: Send + 'static>(
         &self,
         work: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
@@ -390,13 +406,12 @@ impl Broker {
                     self.grants.run_started(id, run.agent.as_ref()).await;
                     drop(current);
                     tracing::info!(run = id, "run started");
-                    let took_over = run
-                        .agent
-                        .as_ref()
-                        .zip(run.took_over)
-                        .map(|(agent, stopped)| text::took_over(&agent.name, stopped));
+                    let started_over = run.agent.as_ref().and_then(|agent| {
+                        let took_over = run.took_over.map(|n| text::took_over(&agent.name, n));
+                        took_over.or(run.narrowed.map(|n| text::narrowed(&agent.name, n)))
+                    });
                     let (end, mut message) = self.execute(run, &stop, &mut owner, shutdown).await;
-                    if let Some(note) = took_over.filter(|_| end != RunEnd::Interrupted) {
+                    if let Some(note) = started_over.filter(|_| end != RunEnd::Interrupted) {
                         message = format!("{note}\n\n{message}");
                     }
                     message = self.with_grants(id, end, message).await;
@@ -492,6 +507,10 @@ impl Broker {
             tracing::error!(kind = profile.kind, "there is no such agent program");
             return (RunEnd::Failed, text::CRASHED.into());
         };
+        let sandbox = profile.scope.sandbox.then(|| Confinement {
+            folders: profile.scope.folders,
+            hidden: Vec::new(),
+        });
         let working_dir = profile.working_dir;
         if !tokio::fs::metadata(&working_dir)
             .await
@@ -524,6 +543,7 @@ impl Broker {
             prompt: run.prompt,
             working_dir,
             resume,
+            sandbox,
         };
         // In a task of its own, so that a crash ends only this run.
         let mut task = tokio::spawn({

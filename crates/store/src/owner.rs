@@ -367,7 +367,7 @@ pub(crate) fn retire_owner(connection: &Connection, channel: &ChannelId) -> rusq
     for statement in [
         "DELETE FROM outbox WHERE channel_id = ?1 AND state <> 'delivered'",
         "DELETE FROM sessions WHERE channel_id = ?1",
-        "UPDATE channel_agents SET stopped_runs = NULL WHERE channel_id = ?1",
+        "UPDATE channel_agents SET stopped_runs = NULL, narrowed = 0 WHERE channel_id = ?1",
         // The next owner decides themselves whether to be asked. The first one
         // of an account takes over from nobody.
         "UPDATE agents SET yolo = 0

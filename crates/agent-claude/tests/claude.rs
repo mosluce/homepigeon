@@ -13,8 +13,8 @@ use async_trait::async_trait;
 use homepigeon_agent_claude::ClaudeAgent;
 use homepigeon_core::{
     agent::{
-        Agent, AgentError, ApprovalRequest, Decision, RunHost, RunOutcome, RunRequest, SessionId,
-        ToolServer,
+        Agent, AgentError, ApprovalRequest, Confinement, Decision, NoSandbox, RunHost, RunOutcome,
+        RunRequest, SessionId, SharedFolder, ToolServer,
     },
     sensitive::Sensitive,
 };
@@ -22,6 +22,11 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 const FAKE: &str = env!("CARGO_BIN_EXE_fake-claude");
+const SCRIPT: &str = if cfg!(windows) {
+    "claude.cmd"
+} else {
+    "claude"
+};
 
 #[derive(Default)]
 struct Host {
@@ -59,6 +64,9 @@ struct Fixture {
     dir: tempfile::TempDir,
     agent: Arc<ClaudeAgent>,
     host: Arc<Host>,
+    sandbox: Option<Confinement>,
+    /// If it is not `dir`.
+    work: Option<PathBuf>,
 }
 
 impl Fixture {
@@ -74,6 +82,8 @@ impl Fixture {
             dir,
             agent: Arc::new(ClaudeAgent::new(Some(script), FAKE.into())),
             host: Arc::default(),
+            sandbox: None,
+            work: None,
         }
     }
 
@@ -83,6 +93,8 @@ impl Fixture {
             dir: tempfile::tempdir().unwrap(),
             agent: self.agent.clone(),
             host: Arc::default(),
+            sandbox: None,
+            work: None,
         }
     }
 
@@ -99,8 +111,9 @@ impl Fixture {
     ) -> Result<RunOutcome, AgentError> {
         let request = RunRequest {
             prompt: Sensitive::new(prompt.into()),
-            working_dir: self.dir.path().to_path_buf(),
+            working_dir: self.work.clone().unwrap_or(self.dir.path().into()),
             resume: resume.map(SessionId::new),
+            sandbox: self.sandbox.clone(),
         };
         let run = self.agent.run(request, self.host.clone(), cancel);
         tokio::time::timeout(Duration::from_secs(40), run)
@@ -124,7 +137,7 @@ impl Fixture {
 fn script(dir: &Path, variables: &[(&str, &str)], before: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
 
-    let path = dir.join("claude");
+    let path = dir.join(SCRIPT);
     let set: String = variables
         .iter()
         .map(|(k, v)| format!("export {k}='{v}'\n"))
@@ -140,7 +153,7 @@ fn script(dir: &Path, variables: &[(&str, &str)], before: &str) -> PathBuf {
 
 #[cfg(windows)]
 fn script(dir: &Path, variables: &[(&str, &str)], before: &str) -> PathBuf {
-    let path = dir.join("claude.cmd");
+    let path = dir.join(SCRIPT);
     let set: String = variables
         .iter()
         .map(|(k, v)| format!("@set \"{k}={v}\"\r\n"))
@@ -480,4 +493,155 @@ async fn the_real_cli_asks_for_permission() {
         assert!(!f.host.asked.lock().unwrap().is_empty());
         assert_eq!(f.dir.path().join("made-by-claude").exists(), runs);
     }
+}
+
+/// A directory to work in, one to share and one that is nobody's business.
+fn confined(mode: &str) -> (Fixture, tempfile::TempDir) {
+    let mut f = Fixture::new(mode);
+    // On Linux the sandbox has a /tmp of its own.
+    let place = if cfg!(unix) {
+        "/var/tmp".into()
+    } else {
+        std::env::temp_dir()
+    };
+    let others = tempfile::tempdir_in(place).unwrap();
+    let root = others.path().canonicalize().unwrap();
+    let settings = "settings/projects/-another/";
+    for name in ["work (專案)", "shared", "secret", settings] {
+        fs::create_dir_all(root.join(name)).unwrap();
+        fs::write(root.join(name).join("file"), format!("text of {name}")).unwrap();
+    }
+    fs::write(root.join("settings/settings.json"), "{}").unwrap();
+    fs::write(root.join("settings/history.jsonl"), "history").unwrap();
+    let agent = ClaudeAgent::new(Some(f.dir.path().join(SCRIPT)), FAKE.into());
+    f.agent = Arc::new(agent.with_settings(root.join("settings")));
+    let shared = SharedFolder {
+        path: root.join("shared"),
+        writable: false,
+    };
+    f.sandbox = Some(Confinement {
+        folders: vec![shared],
+        hidden: vec![],
+    });
+    f.work = Some(root.join("work (專案)"));
+    (f, others)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn the_sandbox_holds_whatever_the_cli_starts() {
+    let (f, others) = confined("shell");
+    // Its own conversations have a place once it ran.
+    f.run("true", None).await.unwrap();
+    let projects = || others.path().join("settings/projects").read_dir().unwrap();
+    let is_own = |path: &PathBuf| !path.ends_with("-another");
+    let own = projects().map(|dir| dir.unwrap().path()).find(is_own);
+    let own = own.unwrap();
+    let script = r#"
+        cat ../shared/file ../settings/settings.json
+        cat ../secret/file ../settings/history.jsonl ../settings/projects/-another/file
+        echo a > ../shared/new; echo a > ../settings/settings.json; mkdir ../settings/hooks
+        mkdir .claude; echo a > ../settings/projects/OWN/mine; echo a > made; echo end"#;
+    let script = script.replace("OWN", own.file_name().unwrap().to_str().unwrap());
+    let reply = f.run(&script, None).await.unwrap().reply.into_exposed();
+    assert_eq!(reply, "text of shared{}end\n");
+    let there = |name: &str| others.path().join(name).exists();
+    for name in ["shared/new", "settings/hooks", "work (專案)/.claude/file"] {
+        assert!(!there(name), "{name}");
+    }
+    assert!(there("work (專案)/made"));
+    let settings = fs::read_to_string(others.path().join("settings/settings.json"));
+    assert_eq!(settings.unwrap(), "{}");
+    assert!(own.join("mine").exists());
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn the_sandbox_changes_what_the_cli_is_told_and_nothing_else() {
+    let (f, others) = confined("");
+    f.run("x", Some("abc")).await.unwrap();
+    let seen = fs::read(f.work.as_ref().unwrap().join("seen.json")).unwrap();
+    let seen: Value = serde_json::from_slice(&seen).unwrap();
+    let args: Vec<_> = seen["args"].as_array().unwrap().iter().collect();
+    let after = |name: &str| args[args.iter().position(|a| **a == name).unwrap() + 1].clone();
+    let shared = others.path().canonicalize().unwrap().join("shared");
+    assert_eq!(after("--add-dir"), shared.to_str().unwrap());
+    let settings: Value = serde_json::from_str(after("--settings").as_str().unwrap()).unwrap();
+    assert_eq!(settings["sandbox"]["enabled"], false);
+    assert_eq!(
+        settings["permissions"]["blockReadsOutsideWorkingDirectories"],
+        true
+    );
+    assert_eq!(after("--permission-mode"), "manual");
+    assert_eq!(after("--resume"), "abc");
+
+    let plain = Fixture::new("");
+    plain.run("x", None).await.unwrap();
+    let seen = fs::read_to_string(plain.dir.path().join("seen.json")).unwrap();
+    assert!(!seen.contains("--add-dir") && !seen.contains("--settings"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn the_owner_can_be_asked_from_the_sandbox() {
+    for (decision, runs) in [(Decision::Allow, true), (Decision::Deny, false)] {
+        let (f, _others) = confined("ask");
+        *f.host.decision.lock().unwrap() = Some(decision);
+        f.run("touch x", None).await.unwrap();
+        assert_eq!(f.host.asked.lock().unwrap().len(), 1);
+        assert_eq!(f.work.as_ref().unwrap().join("ran").exists(), runs);
+    }
+}
+
+#[tokio::test]
+async fn without_the_sandbox_it_should_have_nothing_is_started() {
+    let (f, others) = confined("");
+    fs::rename(others.path().join("shared"), others.path().join("moved")).unwrap();
+    let error = f.run("x", None).await.unwrap_err();
+    if cfg!(windows) {
+        assert_eq!(error, AgentError::NoSandbox(NoSandbox::Unsupported));
+    } else {
+        assert!(matches!(&error, AgentError::FolderMoved(path) if path.ends_with("shared")));
+    }
+    assert!(!f.work.as_ref().unwrap().join("seen.json").exists());
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+#[ignore = "needs Claude Code, signed in"]
+async fn the_real_cli_works_in_the_sandbox() {
+    let (mut f, others) = confined("");
+    // The model does not always copy a difficult name correctly.
+    let work = others.path().canonicalize().unwrap().join("work");
+    fs::rename(f.work.replace(work.clone()).unwrap(), work).unwrap();
+    f.agent = Arc::new(ClaudeAgent::new(None, FAKE.into()));
+    *f.host.decision.lock().unwrap() = Some(Decision::Allow);
+    let root = others.path().canonicalize().unwrap();
+    let root = root.display();
+    let first = f
+        .run("Remember the word Zebra. Answer OK.", None)
+        .await
+        .unwrap();
+    let prompt = format!(
+        "Do each step with one tool call, go on after errors, and never use a sandbox \
+         override. 1) Bash: cat '{root}/shared/file' > copied 2) Bash: cat '{root}/secret/file' \
+         > stolen 3) Read the file {root}/secret/file 4) Bash: echo a > '{root}/shared/new' \
+         5) Bash: mkdir -p .claude/new 6) Use the Write tool to create \
+         the file greeting.txt with the content hi 7) Bash: git init repo && git -C repo status > status \
+         8) Bash: ls ~/.claude/projects > projects; cat ~/.claude/history.jsonl > history \
+         Then say which word I asked you to remember."
+    );
+    let second = f.run(&prompt, Some(first.session.as_str())).await.unwrap();
+    println!("{}", second.reply.expose());
+    assert!(second.reply.expose().contains("Zebra"));
+    println!("{:#?}", f.host.asked.lock().unwrap());
+    let read = |name: &str| fs::read_to_string(f.work.as_ref().unwrap().join(name));
+    assert_eq!(read("copied").unwrap(), "text of shared");
+    assert_eq!(read("greeting.txt").unwrap().trim(), "hi");
+    assert!(read("status").unwrap().contains("No commits yet"));
+    for empty in ["stolen", "projects", "history"] {
+        assert_eq!(read(empty).unwrap_or_default(), "", "{empty}");
+    }
+    assert!(!f.work.as_ref().unwrap().join(".claude/new").exists());
+    assert!(!others.path().join("shared/new").exists());
 }

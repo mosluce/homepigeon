@@ -19,6 +19,7 @@ test = false
 async-trait.workspace = true
 homepigeon-core.workspace = true
 homepigeon-process.workspace = true
+homepigeon-sandbox.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use homepigeon_core::agent::AgentError;
+use homepigeon_core::agent::{AgentError, NoSandbox};
 use homepigeon_store::Workload;
 
 use crate::Allowed;
@@ -54,6 +54,15 @@ pub fn took_over(agent: &str, stopped: u32) -> String {
         runs => format!("先前的 {runs} 個工作已停止。"),
     };
     format!("（現在由「{agent}」回覆，這是新的對話。{stopped}）")
+}
+
+/// The agent is the same, but sees less than before.
+pub fn narrowed(agent: &str, stopped: u32) -> String {
+    let stopped = match stopped {
+        0 => String::new(),
+        runs => format!("先前的 {runs} 個工作已停止。"),
+    };
+    format!("（「{agent}」看得到的範圍已縮小，這是新的對話。{stopped}）")
 }
 
 /// `number` tells the requests of one run apart.
@@ -131,8 +140,26 @@ pub fn agent_error(error: &AgentError) -> String {
             "先前的對話已不存在，無法延續。請傳送 /new 開始新的對話，再重新傳送這則訊息。".into()
         }
         AgentError::Cancelled => STOPPED.into(),
+        AgentError::NoSandbox(why) => format!(
+            "沙箱無法使用，沒有執行。{}需要的話，可以在電腦上的 homepigeon 主控台關閉這個 agent 的沙箱。",
+            no_sandbox(*why)
+        ),
+        AgentError::FolderMoved(path) => format!(
+            "資料夾「{}」已不存在、改為指向其他位置，或不能讓 agent 看到，沒有執行。請在電腦上的 homepigeon 主控台重新設定。",
+            path.display()
+        ),
         AgentError::Failed(reason) if reason.expose().is_empty() => "執行失敗。".into(),
         AgentError::Failed(reason) => format!("執行失敗：{}", reason.expose()),
+    }
+}
+
+/// One or two whole sentences.
+pub fn no_sandbox(why: NoSandbox) -> &'static str {
+    match why {
+        NoSandbox::Unsupported => "這個作業系統或 agent 不支援沙箱。",
+        NoSandbox::NotInstalled => "這台電腦沒有安裝 bubblewrap。",
+        NoSandbox::NotPermitted => "系統不允許 bubblewrap 運作，請依安裝說明調整。",
+        NoSandbox::Broken => "實際測試沒有通過，詳細原因在 log。",
     }
 }
 

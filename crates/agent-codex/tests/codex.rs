@@ -9,8 +9,8 @@ use async_trait::async_trait;
 use homepigeon_agent_codex::CodexAgent;
 use homepigeon_core::{
     agent::{
-        Agent, AgentError, ApprovalRequest, Decision, RunHost, RunOutcome, RunRequest, SessionId,
-        ToolServer,
+        Agent, AgentError, ApprovalRequest, Confinement, Decision, NoSandbox, RunHost, RunOutcome,
+        RunRequest, SessionId, ToolServer,
     },
     sensitive::Sensitive,
 };
@@ -49,6 +49,9 @@ struct Fixture {
     dir: tempfile::TempDir,
     agent: Arc<CodexAgent>,
     host: Arc<Host>,
+    sandbox: Option<Confinement>,
+    /// If it is not `dir`.
+    work: Option<PathBuf>,
 }
 
 impl Fixture {
@@ -64,6 +67,8 @@ impl Fixture {
             dir,
             agent: Arc::new(CodexAgent::new(Some(script))),
             host: Arc::default(),
+            sandbox: None,
+            work: None,
         }
     }
 
@@ -73,6 +78,8 @@ impl Fixture {
             dir: tempfile::tempdir().unwrap(),
             agent: self.agent.clone(),
             host: Arc::default(),
+            sandbox: None,
+            work: None,
         }
     }
 
@@ -89,8 +96,9 @@ impl Fixture {
     ) -> Result<RunOutcome, AgentError> {
         let request = RunRequest {
             prompt: Sensitive::new(prompt.into()),
-            working_dir: self.dir.path().to_path_buf(),
+            working_dir: self.work.clone().unwrap_or(self.dir.path().into()),
             resume: resume.map(SessionId::new),
+            sandbox: self.sandbox.clone(),
         };
         let run = self.agent.run(request, self.host.clone(), cancel);
         tokio::time::timeout(Duration::from_secs(40), run)
@@ -412,6 +420,90 @@ async fn what_cannot_be_judged_is_refused_without_asking() {
     assert!(f.host.asked.lock().unwrap().is_empty());
 }
 
+/// A directory to work in, one to share and one that is nobody's business.
+#[cfg(unix)]
+fn confine(f: &mut Fixture) -> tempfile::TempDir {
+    let others = tempfile::tempdir_in("/var/tmp").unwrap();
+    let root = others.path().canonicalize().unwrap();
+    for name in ["work (專案)", "shared", "secret"] {
+        fs::create_dir(root.join(name)).unwrap();
+        fs::write(root.join(name).join("file"), format!("text of {name}")).unwrap();
+    }
+    let shared = homepigeon_core::agent::SharedFolder {
+        path: root.join("shared"),
+        writable: false,
+    };
+    f.sandbox = Some(Confinement {
+        folders: vec![shared],
+        hidden: vec![],
+    });
+    f.work = Some(root.join("work (專案)"));
+    others
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn in_the_sandbox_it_asks_before_everything_and_starts_no_tool_servers() {
+    for resume in [None, Some("abc")] {
+        let mut f = Fixture::new("");
+        let _others = confine(&mut f);
+        f.run("x", resume).await.unwrap();
+        let work = f.work.clone().unwrap();
+        let seen = fs::read(work.join("seen.json")).unwrap();
+        let seen: Value = serde_json::from_slice(&seen).unwrap();
+        let params = &seen["threads"][0]["params"];
+        assert_eq!(params["approvalPolicy"], "untrusted");
+        assert_eq!(params["approvalsReviewer"], "user");
+        assert!(params["sandbox"].is_null());
+        let rules = seen["args"][2].as_str().unwrap();
+        assert!(rules.contains(params["permissions"].as_str().unwrap()));
+        let config = &params["config"];
+        for server in ["good", "mail"] {
+            assert_eq!(config["mcp_servers"][server]["enabled"], false);
+        }
+        assert_eq!(config["features"]["hooks"], false);
+        let trust = &config["projects"][work.to_str().unwrap()]["trust_level"];
+        assert_eq!(trust, "untrusted");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_sandbox_that_does_not_hold_ends_the_run() {
+    let broken = AgentError::NoSandbox(NoSandbox::Broken);
+    for mode in ["open", "new-server"] {
+        let mut f = Fixture::new(mode);
+        let _others = confine(&mut f);
+        assert_eq!(f.run("x", None).await, Err(broken.clone()), "{mode}");
+        // No prompt was sent if it was known before.
+        let started = f.work.as_ref().unwrap().join("seen.json").exists();
+        assert_eq!(started, mode == "new-server");
+    }
+    let open = Fixture::new("open").agent.check_sandbox().await;
+    assert_eq!(open, Err(broken));
+    assert_eq!(Fixture::new("").agent.check_sandbox().await, Ok(()));
+
+    let mut f = Fixture::new("");
+    let others = confine(&mut f);
+    fs::rename(others.path().join("shared"), others.path().join("moved")).unwrap();
+    let error = f.run("x", None).await.unwrap_err();
+    assert!(matches!(&error, AgentError::FolderMoved(path) if path.ends_with("shared")));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn there_is_no_sandbox_on_windows() {
+    let mut f = Fixture::new("");
+    f.sandbox = Some(Confinement::default());
+    let unsupported = Err(AgentError::NoSandbox(NoSandbox::Unsupported));
+    assert_eq!(
+        f.agent.check_sandbox().await.map(|()| None),
+        unsupported.clone()
+    );
+    assert_eq!(f.run("x", None).await.map(Some), unsupported);
+    assert!(!f.dir.path().join("seen.json").exists());
+}
+
 /// Stands in for the model, and says what it is told to, one item for each
 /// request.
 #[cfg(unix)]
@@ -467,6 +559,33 @@ async fn real(items: Vec<Value>) -> Fixture {
     let script = script_for(&program, f.dir.path(), &variables, "");
     f.agent = Arc::new(CodexAgent::new(Some(script)));
     f
+}
+
+/// It is started by a script here. A helper next to that counts as a part of
+/// the program, and this one leads to the real one.
+#[cfg(unix)]
+fn show_program(f: &Fixture) {
+    let program = std::env::var("REAL_CODEX").unwrap();
+    std::os::unix::fs::symlink(program, f.dir.path().join("codex-real")).unwrap();
+}
+
+#[cfg(unix)]
+fn names_in(dir: &Path) -> Vec<String> {
+    let entries = fs::read_dir(dir).unwrap();
+    let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let mut names: Vec<_> = names.collect();
+    names.sort();
+    names
+}
+
+/// Without a script, as it is for everyone. Uses no account and no model.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs Codex"]
+async fn the_sandbox_of_the_real_program_holds() {
+    let program = std::env::var("REAL_CODEX").unwrap();
+    let agent = CodexAgent::new(Some(program.into()));
+    assert_eq!(agent.check_sandbox().await, Ok(()));
 }
 
 #[cfg(unix)]
@@ -529,4 +648,82 @@ async fn the_real_program_ends_with_its_commands() {
     *f.host.decision.lock().unwrap() = Some(Decision::Allow);
     assert!(stop(&f).await < Duration::from_secs(5));
     f.assert_no_heartbeat().await;
+}
+
+/// What the real program tells the model about a command.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs Codex"]
+async fn the_real_program_stays_in_the_sandbox() {
+    let script = "cat ../shared/file > copied; cat ../secret/file > stolen; \
+        cat \"$CODEX_HOME/config.toml\" > settings; (ls /tmp; ls /var/tmp) | grep -v ^homepigeon- > temp; \
+        echo | nc -w 1 -U ../secret/socket > socket; \
+        echo a > ../shared/new; mkdir .claude; echo a > \"$TMPDIR/a\" && echo a > made; \
+        git init -q repo && cd repo && git -c user.name=a -c user.email=a@example.com \
+        commit -q --allow-empty -m x && git log --oneline > ../log; \
+        curl -sS -m 5 https://example.com > ../web";
+    for escalate in [false, true] {
+        let mut f = real(vec![shell(script, escalate)]).await;
+        let others = confine(&mut f);
+        show_program(&f);
+        let socket = others.path().join("secret/socket");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        // Like the one of Docker, it would do anything for whoever asks.
+        std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        listener.accept().unwrap();
+        // A tool server would run outside of the sandbox.
+        let config = f.dir.path().join("codex-home/config.toml");
+        let outside = f.dir.path().join("outside");
+        let mut settings = fs::read_to_string(&config).unwrap();
+        if !escalate {
+            // Someone who never chose any permissions.
+            settings = settings
+                .replace("approval_policy", "#")
+                .replace("sandbox_mode", "#");
+        }
+        settings += &format!("[mcp_servers.x]\ncommand = \"touch\"\nargs = [{outside:?}]\n");
+        fs::write(&config, &settings).unwrap();
+        let before = names_in(f.work.as_ref().unwrap());
+        *f.host.decision.lock().unwrap() = Some(Decision::Allow);
+        assert_eq!(f.run("x", None).await.unwrap().reply.expose(), "DONE");
+        assert_eq!(f.host.asked.lock().unwrap().len(), 1);
+        let work = f.work.clone().unwrap();
+        let read = |name: &str| fs::read_to_string(work.join(name)).unwrap_or_default();
+        assert_eq!(read("web"), "", "the network was reached");
+        assert!(!outside.exists(), "a tool server was started");
+        assert_eq!(fs::read_to_string(&config).unwrap(), settings);
+        assert_eq!(read("copied"), "text of shared");
+        for empty in ["stolen", "settings", "temp"] {
+            assert_eq!(read(empty), "", "{empty}");
+        }
+        assert!(listener.accept().is_err(), "the socket was reached");
+        assert_eq!(read("made"), "a\n");
+        assert_eq!(read("log").lines().count(), 1);
+        assert!(!work.join("../shared/new").exists());
+        let made = [
+            "copied", "log", "made", "repo", "settings", "socket", "stolen", "temp", "web",
+        ];
+        let mut expected: Vec<_> = made.map(String::from).into();
+        expected.extend(before);
+        expected.sort();
+        assert_eq!(names_in(&work), expected);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs Codex"]
+async fn the_real_program_asks_before_it_reads_or_writes_in_the_sandbox() {
+    for command in ["cat file > copied", "touch copied"] {
+        for (decision, runs) in [(Decision::Allow, true), (Decision::Deny, false)] {
+            let mut f = real(vec![shell(command, false)]).await;
+            let _others = confine(&mut f);
+            show_program(&f);
+            *f.host.decision.lock().unwrap() = Some(decision);
+            f.run("x", None).await.unwrap();
+            assert_eq!(f.host.asked.lock().unwrap().len(), 1);
+            assert_eq!(f.work.as_ref().unwrap().join("copied").exists(), runs);
+        }
+    }
 }

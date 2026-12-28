@@ -11,7 +11,11 @@ use homepigeon_engine::{
 };
 use serde::Serialize;
 
-use crate::{accounts::quoted, pages::encode};
+use crate::{
+    accounts::quoted,
+    pages::encode,
+    scope::{SandboxView, explain},
+};
 
 /// One line of the status.
 pub struct Part {
@@ -98,6 +102,15 @@ pub fn platform_parts(p: &Platform) -> Vec<Part> {
         .collect()
 }
 
+/// Whether its agents can use the sandbox, if that is known.
+pub fn sandbox_part(p: &Platform) -> Option<Part> {
+    let part = match p.sandbox.filter(|_| p.used)? {
+        Ok(()) => Part::new("沙箱", "ok", "可以使用"),
+        Err(why) => Part::new("沙箱", "note", "沒有沙箱").hint(explain(why)),
+    };
+    Some(part.shared(Station::Agent, p.kind.as_str()))
+}
+
 fn program_parts(p: &Platform) -> Vec<Part> {
     let name = p.kind.name();
     if !p.used {
@@ -128,7 +141,11 @@ fn program_parts(p: &Platform) -> Vec<Part> {
                 Part::new(name, "bad", "無法檢查")
                     .hint(format!("程式回報：{}", visible(reason.expose()))),
             ],
-            AgentError::SessionNotFound | AgentError::Cancelled => {
+            // None of these comes from looking for the program.
+            AgentError::SessionNotFound
+            | AgentError::Cancelled
+            | AgentError::NoSandbox(_)
+            | AgentError::FolderMoved(_) => {
                 vec![Part::new(name, "bad", "無法檢查")]
             }
         },
@@ -281,7 +298,16 @@ pub fn account_parts(o: &Overview, line: &LineOverview) -> Vec<Part> {
         Part::new("配對", level, "尚未配對，不接受任何人的訊息")
     };
     let paired = paired.at(Station::Owner, "pairing", link("pairing"));
-    let mut parts = vec![agent, state, webhook_part(o, line), paired];
+    let mut parts = vec![agent];
+    parts.extend(line.agent.as_ref().map(|agent| {
+        let view = SandboxView::new(o, agent);
+        Part::new("沙箱", view.level, view.text).hint(view.hint).at(
+            Station::Computer,
+            "",
+            format!("agent?agent={}#sandbox", agent.id),
+        )
+    }));
+    parts.extend([state, webhook_part(o, line), paired]);
     if line.push_quota_exhausted {
         parts.push(
             Part::new("通知", "bad", "官方帳號的訊息額度已用完")
