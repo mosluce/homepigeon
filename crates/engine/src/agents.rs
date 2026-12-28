@@ -84,6 +84,11 @@ impl Engine {
             Saved::NameTaken => return Err(name_taken()),
             Saved::Gone => return Err(gone()),
         }
+        if let Which::Existing(id) = which {
+            for broker in self.brokers() {
+                broker.agent_changed(id).await;
+            }
+        }
         // Nothing may be known yet about a program that is new here.
         if let Which::New(kind) = which {
             self.check_soon(kind);
@@ -97,6 +102,20 @@ impl Engine {
         }
         let kind = self.db(active_kind).await?;
         kind.ok_or_else(|| Refused::invalid("請先選擇 agent。"))
+    }
+
+    /// Whether the agent may do everything without asking, until this is
+    /// turned off or the owner of an account that it answers changes. Turning
+    /// it off also ends what was allowed in LINE.
+    pub async fn set_yolo(&self, id: i64, on: bool) -> Result<(), Refused> {
+        if !self.db(move |store| store.set_yolo(id, on)).await? {
+            return Err(gone());
+        }
+        for broker in self.brokers() {
+            broker.yolo_changed(id, on).await?;
+        }
+        tracing::info!(agent = id, on, "the yolo mode was set");
+        Ok(())
     }
 
     /// Keeps the files, the history and the sign-in.

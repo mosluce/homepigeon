@@ -5,6 +5,8 @@ use std::time::Duration;
 use homepigeon_core::agent::AgentError;
 use homepigeon_store::Workload;
 
+use crate::Allowed;
+
 pub const TEXT_ONLY: &str = "目前只支援文字訊息。";
 pub const QUEUED: &str = "已排隊，會在前面的工作結束後執行。";
 pub const QUEUE_FULL: &str =
@@ -26,7 +28,13 @@ pub const CONTINUE: &str = "繼續";
 pub const NOTHING_TO_SHOW: &str = "目前沒有等待查看的結果。";
 pub const MAYBE_DUPLICATE: &str = "（上次傳送時連線中斷，以下內容可能重複。）";
 pub const ALLOW: &str = "允許";
+pub const ALLOW_ONCE: &str = "允許一次";
+pub const ALLOW_RUN: &str = "這次工作都允許";
+pub const ALLOW_HOUR: &str = "1 小時內都允許";
 pub const DENY: &str = "拒絕";
+/// None of them decides anything when it is typed.
+pub const DECISIONS: [&str; 5] = [ALLOW, ALLOW_ONCE, ALLOW_RUN, ALLOW_HOUR, DENY];
+pub const ASKING_AGAIN: &str = "目前沒有執行中的工作。已結束自動允許，之後的操作會再詢問你。";
 pub const SHORTENED: &str =
     "內容過長，以下已截短。允許前，請先在電腦上的 homepigeon 主控台查看完整內容。";
 pub const REQUEST_GONE: &str = "這個請求已失效，沒有改變任何結果。";
@@ -58,7 +66,36 @@ pub fn asks(agent: Option<&str>, number: u32, action: &str) -> String {
     format!("{number}{agent}需要你的同意才能{action}：")
 }
 
-pub fn status(running_for: Option<Duration>, work: Workload, agent: Option<&str>) -> String {
+/// Goes below a result. Empty if there is nothing to say.
+pub fn granted(requests: u32, hour: Option<Duration>) -> String {
+    let requests = (requests > 0).then(|| format!("自動允許了 {requests} 個操作。"));
+    let hour = hour.map(|left| {
+        format!(
+            "接下來{}內的操作都不會詢問，傳送 /stop 可提前結束。",
+            minutes(left)
+        )
+    });
+    match (requests, hour) {
+        (None, None) => String::new(),
+        (requests, hour) => format!(
+            "（{}{}）",
+            requests.unwrap_or_default(),
+            hour.unwrap_or_default()
+        ),
+    }
+}
+
+/// Rounded up, so that it is never zero while there is time left.
+fn minutes(left: Duration) -> String {
+    format!(" {} 分鐘", left.as_millis().div_ceil(60_000))
+}
+
+pub fn status(
+    running_for: Option<Duration>,
+    work: Workload,
+    agent: Option<&str>,
+    allowed: Allowed,
+) -> String {
     let running = match running_for {
         Some(time) => format!("執行中，已經過 {}", duration(time)),
         None => "目前沒有執行中的工作".to_string(),
@@ -67,8 +104,16 @@ pub fn status(running_for: Option<Duration>, work: Workload, agent: Option<&str>
     let agent = agent
         .map(|name| format!("\nAgent：{name}"))
         .unwrap_or_default();
+    let allowed = match allowed {
+        Allowed { yolo: true, .. } => "全部（yolo 模式，可在主控台關閉）".into(),
+        Allowed {
+            hour: Some(left), ..
+        } => format!("還有{}", minutes(left)),
+        Allowed { run: true, .. } => "這次工作".into(),
+        _ => "否".into(),
+    };
     format!(
-        "{running}\n排隊中：{} 則\n等待核准：{approval}{agent}",
+        "{running}\n排隊中：{} 則\n等待核准：{approval}{agent}\n自動允許：{allowed}",
         work.queued
     )
 }

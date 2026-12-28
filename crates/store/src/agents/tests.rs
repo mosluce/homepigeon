@@ -71,14 +71,19 @@ fn an_upgrade_makes_an_agent_of_a_finished_setup() {
         let dir = tempfile::tempdir().unwrap();
         old(dir.path(), &(set(settings) + SESSIONS));
         let store = Store::open_with(dir.path(), &migrate::MIGRATIONS[..2]).unwrap();
-        let found = store.channel_agent(&line()).unwrap();
+        // As text, because later formats know more about an agent.
+        let found = "SELECT name || ',' || kind || ',' || working_dir FROM agents";
+        let expected = agent.map(|(name, kind)| format!("{name},{kind},/work"));
         assert_eq!(
-            found.as_ref().map(|a| (a.name.as_str(), a.kind.as_str())),
-            agent,
+            texts(&store, found),
+            Vec::from_iter(expected),
             "{settings:?}"
         );
-        assert!(found.is_none_or(|a| a.working_dir == Path::new("/work")));
-        assert_eq!(store.agents().unwrap().len(), usize::from(agent.is_some()));
+        let answers = texts(
+            &store,
+            "SELECT channel_id FROM channel_agents JOIN agents ON id = agent_id",
+        );
+        assert_eq!(answers, Vec::from_iter(agent.map(|_| "line")));
         let left = texts(&store, "SELECT session_id FROM sessions");
         assert_eq!(left, sessions, "{settings:?}");
         assert_eq!(store.setting("agent_kind").unwrap().as_deref(), kind);

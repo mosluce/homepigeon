@@ -9,7 +9,7 @@ use homepigeon_core::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::{Result, Store};
+use crate::{Grant, Result, Store};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunState {
@@ -45,6 +45,8 @@ pub struct RunRecord {
 pub enum ApprovalState {
     Pending,
     Allowed,
+    /// Without asking, because of what the owner had allowed before.
+    Granted(Grant),
     Denied,
     TimedOut,
     /// Nobody could decide it any more.
@@ -111,7 +113,8 @@ impl Store {
             .collect::<Result<_, _>>()?;
         let approvals = connection
             .prepare_cached(
-                "SELECT id, tool, input, state FROM approvals WHERE run_id = ?1 ORDER BY rowid",
+                "SELECT id, tool, input, state, granted FROM approvals
+                 WHERE run_id = ?1 ORDER BY rowid",
             )?
             .query_map([run.id], |row| {
                 let request = ApprovalRequest {
@@ -119,9 +122,15 @@ impl Store {
                     tool: row.get(1)?,
                     input: Sensitive::new(row.get::<_, Option<String>>(2)?.unwrap_or_default()),
                 };
+                let granted: Option<String> = row.get(4)?;
                 let state = match row.get::<_, String>(3)?.as_str() {
                     "pending" => ApprovalState::Pending,
-                    "allowed" => ApprovalState::Allowed,
+                    "allowed" => match granted.as_deref() {
+                        None => ApprovalState::Allowed,
+                        Some("run") => ApprovalState::Granted(Grant::Run),
+                        Some("hour") => ApprovalState::Granted(Grant::Hour),
+                        Some(_) => ApprovalState::Granted(Grant::Yolo),
+                    },
                     "denied" => ApprovalState::Denied,
                     "timed_out" => ApprovalState::TimedOut,
                     _ => ApprovalState::Void,

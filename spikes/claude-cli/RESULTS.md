@@ -17,6 +17,8 @@
 | `latency`：5 次 | 第一個輸出中位數 1.1 秒，總時間 2.0–2.2 秒 |
 | `connectors-default`：6 次 | 只有 2 次在第一回合看得到 claude.ai connectors |
 | `connectors-blocking`：6 次 | 6 次都看得到；init 由約 0.3 秒增為約 1.7 秒 |
+| `ask-allow` / `ask-deny`：以 `AskUserQuestion` 提問（2026-12-24） | 會送到 permission prompt tool；允許後 agent 得到 `The user did not answer the questions.`，拒絕則得到拒絕的訊息，兩者都沒有答案 |
+| `plan-allow`：`EnterPlanMode` 後 `ExitPlanMode`（2026-12-24） | 只有 `ExitPlanMode` 會詢問；允許後 agent 得知計畫已獲同意 |
 
 另以臨時腳本確認：加上 `--mcp-config` 後，專案 `.mcp.json` 的 server 仍會載入。
 

@@ -1,3 +1,3 @@
-{% for c in f.choices %}<label class="check"><input type="radio" name="agent" value="{{ c.agent.id }}" required{% if c.checked %} checked{% endif %}><span>{{ c.agent.name }}（{{ c.kind_name() }}）<br><span class="muted"><code>{{ c.agent.working_dir.display() }}</code></span>
+{% for c in f.choices %}<label class="check"><input type="radio" name="agent" value="{{ c.agent.id }}" required{% if c.checked %} checked{% endif %}><span>{{ c.agent.name }}（{{ c.kind_name() }}）<br><span class="muted"><code>{{ c.agent.working_dir.display() }}</code></span>{% if c.agent.yolo %}<br><strong>yolo 模式開啟中，執行操作前不會詢問。</strong>{% endif %}
 {% if !c.same_dir.is_empty() %}<br><strong>{{ c.warning() }}</strong>{% endif %}</span></label>
 {% endfor %}

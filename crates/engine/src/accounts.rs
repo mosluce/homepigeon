@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use homepigeon_broker::{Broker, Limits, Push};
+use homepigeon_broker::{Allowed, Broker, Limits, Push};
 use homepigeon_channel_line::{
     LineChannel,
     client::{ApiError, BotInfo, Client},
@@ -94,6 +94,8 @@ pub struct LineOverview {
     pub push: Push,
     pub push_quota_exhausted: bool,
     pub queued: u32,
+    /// What the agent may do here without asking.
+    pub allowed: Allowed,
 }
 
 impl LineOverview {
@@ -115,6 +117,10 @@ impl LineOverview {
         }
         Ok(Self {
             working_dir_exists: agent.as_ref().is_some_and(agents::dir_exists),
+            allowed: Allowed {
+                yolo: agent.as_ref().is_some_and(|agent| agent.yolo),
+                ..Allowed::default()
+            },
             agent,
             same_dir,
             state: LineState::Starting,
@@ -131,7 +137,7 @@ impl LineOverview {
     }
 
     /// Adds what is not in the store.
-    pub(crate) fn complete(&mut self, account: &Account) {
+    pub(crate) async fn complete(&mut self, account: &Account) -> Result<(), StoreError> {
         self.state = lock(&account.state).clone();
         self.webhook = account.webhook.borrow().clone();
         self.paired = account.gatekeeper.owner().borrow().is_some();
@@ -139,6 +145,10 @@ impl LineOverview {
         if matches!(self.pairing, PairingStatus::Waiting { .. }) {
             self.pairing_code = lock(&account.pairing_code).clone();
         }
+        if let Some(broker) = account.broker() {
+            self.allowed = broker.allowed().await?;
+        }
+        Ok(())
     }
 }
 
@@ -393,6 +403,14 @@ impl Engine {
         Ok(())
     }
 
+    /// Ends what was allowed in LINE. Returns `false` if there was nothing.
+    pub async fn ask_again(&self, id: &ChannelId) -> Result<bool, Refused> {
+        Ok(match self.account(id)?.broker() {
+            Some(broker) => broker.ask_again().await,
+            None => false,
+        })
+    }
+
     /// The owner agrees that LINE stops sending messages of this account to
     /// `current`.
     pub async fn replace_webhook(&self, id: &ChannelId, current: String) -> Result<(), Refused> {
@@ -424,7 +442,7 @@ impl Engine {
         Ok(false)
     }
 
-    fn brokers(&self) -> Vec<Arc<Broker>> {
+    pub(crate) fn brokers(&self) -> Vec<Arc<Broker>> {
         let accounts = lock(&self.accounts);
         accounts.iter().filter_map(|a| a.broker()).collect()
     }

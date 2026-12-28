@@ -17,6 +17,8 @@ pub struct AgentProfile {
     /// The program that does the work, for example `claude`.
     pub kind: String,
     pub working_dir: PathBuf,
+    /// It may do everything without asking.
+    pub yolo: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +49,7 @@ pub enum Choice {
     Gone,
 }
 
-const SELECT: &str = "SELECT id, name, kind, working_dir FROM agents";
+const SELECT: &str = "SELECT id, name, kind, working_dir, yolo FROM agents";
 
 impl Store {
     /// The oldest first.
@@ -213,6 +215,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<AgentProfile> {
         name: row.get(1)?,
         kind: row.get(2)?,
         working_dir: PathBuf::from(row.get::<_, String>(3)?),
+        yolo: row.get(4)?,
     })
 }
 

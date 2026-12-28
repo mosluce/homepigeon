@@ -483,3 +483,34 @@ pub async fn push(
     let result = result.map(|()| "已儲存通知設定。");
     finish_account(&shared, &session, "push", result, &id).await
 }
+
+#[derive(Deserialize)]
+pub struct AskAgainForm {
+    #[serde(default)]
+    account: String,
+    /// Set to turn off its yolo mode instead.
+    #[serde(default)]
+    agent: Option<i64>,
+}
+
+pub async fn ask_again(
+    State(shared): Console,
+    Extension(session): Session,
+    Form(form): Form<AskAgainForm>,
+) -> Response {
+    let ended = match form.agent {
+        Some(agent) => shared.engine.set_yolo(agent, false).await.map(|()| true),
+        None => {
+            let id = ChannelId::new(form.account);
+            shared.engine.ask_again(&id).await
+        }
+    };
+    let result = ended.map(|ended| {
+        if ended {
+            "已恢復詢問。執行中的工作會繼續，下一個操作會先問你。"
+        } else {
+            "目前沒有自動允許的操作。"
+        }
+    });
+    finish(&shared, &session, "", result, Typed::default(), "status")
+}

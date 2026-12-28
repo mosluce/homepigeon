@@ -7,7 +7,7 @@ context: |
   後端技術棧：Rust，單一執行檔；設計與 tasks 必須涵蓋 Windows、Linux、macOS
   Channel、Agent、Tunnel 必須是可插拔 adapter
   Broker 不得讀取、儲存或轉送 agent 的登入憑證，不得修改 agent 執行檔
-  能傳訊息給 agent 等於能操作這台電腦：預設拒絕所有人，任何放寬都必須由擁有者在本機明確操作
+  能傳訊息給 agent 等於能操作這台電腦：預設拒絕所有人，配對與設定的放寬都必須由擁有者在本機明確操作；唯一例外是已配對的擁有者可從通道的權限請求開啟有期限的自動允許
   產品名稱、logo 不得使用 Claude、Anthropic 或 LINE 的名稱與商標
 
 rules:

@@ -5,7 +5,9 @@ use homepigeon_core::testing::Sent;
 use super::{delivery::quick, *};
 
 fn asks(agent: &str, command: &str) -> String {
-    format!("「{agent}」需要你的同意才能執行：Bash\n\ncommand：{command} [允許] [拒絕]")
+    format!(
+        "「{agent}」需要你的同意才能執行：Bash\n\ncommand：{command} [允許一次] [這次工作都允許] [1 小時內都允許] [拒絕]"
+    )
 }
 
 async fn two(limits: Limits) -> (Fixture, Fixture) {
@@ -37,7 +39,7 @@ async fn a_busy_account_does_not_delay_the_other() {
     b.say("/status").await;
     let status = b.expect(&["執行中"]).await;
     assert!(status[0].contains("排隊中：0 則"), "{status:?}");
-    assert!(status[0].ends_with("Agent：乙"));
+    assert!(status[0].contains("\nAgent：乙\n"));
 
     a.say("/stop").await;
     a.expect(&["已停止", "echo waits"]).await;
