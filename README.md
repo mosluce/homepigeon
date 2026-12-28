@@ -14,6 +14,7 @@
 - [設定 LINE 官方帳號與公開網址](docs/line.md)
 - [安全與隱私](docs/security.md)
 - [回報安全問題](SECURITY.md)
+- [待辦事項](docs/todo.md)
 - [前期研究：更多 agent、沙箱、多人共用、多個 OA](docs/research/2026-12-agents-groups-accounts.md)
 
 ## 開發

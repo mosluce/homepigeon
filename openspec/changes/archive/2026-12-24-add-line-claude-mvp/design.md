@@ -238,11 +238,11 @@ Release 先建立為草稿，由人檢查後發佈。每個壓縮檔在上傳前
 
 ## 已決定事項
 
-- **名稱**：`homepigeon`。2026-12-23 查詢 crates.io、npm、Homebrew 與 GitHub 帳號皆無同名項目，網路搜尋未見同名產品；尚未做正式商標檢索
+- **名稱**：`homepigeon`。2026-12-23 查詢 crates.io、npm、Homebrew 與 GitHub 帳號皆無同名項目，網路搜尋未見同名產品。2026-12-28 完成台灣與美國的商標檢索，沒有相同名稱
 - **授權**：開源，MIT OR Apache-2.0
 - **條款**：公開文件支持目前設計，依據與限制見 [docs/compliance.md](../../../docs/compliance.md)
 
 ## Open Questions
 
-1. Anthropic 對 `docs/compliance.md` 中三個待確認問題的書面答覆；公開 beta 前必須取得
+1. Anthropic 對 `docs/compliance.md` 中待確認問題的書面答覆（2026-12-28 決定：公開 beta 前不必取得）
 2. 最低 Claude Code 版本，由 task 1.2 的實測決定

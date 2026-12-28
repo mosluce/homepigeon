@@ -14,4 +14,4 @@
 
 - [x] 3.1 CI 在 Windows、Linux、macOS 通過
 - [x] 3.2 以真實的官方帳號啟用選單，在手機確認圖片與三個按鈕，再移除
-- [ ] 3.3 以有 LINE Official Account Manager 選單的真實帳號，確認主控台顯示的情況，以及移除後原本的選單再出現
+- [ ] 3.3 以有 LINE Official Account Manager 選單的真實帳號，確認主控台顯示的情況，以及移除後原本的選單再出現（2026-12-28 決定：不再是 MVP 的前置條件，移至 `docs/todo.md`）
