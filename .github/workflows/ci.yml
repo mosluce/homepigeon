@@ -4,8 +4,8 @@ on:
   push:
     branches: [main]
     paths-ignore: ['openspec/**', 'docs/**', '**/*.md']
+  # Not filtered here: a required check that never starts blocks the merge.
   pull_request:
-    paths-ignore: ['openspec/**', 'docs/**', '**/*.md']
   workflow_dispatch:
 
 permissions:
@@ -20,7 +20,29 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.code.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - name: look for more than documents
+        id: code
+        run: |
+          code=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # The checkout is the merge, so its first parent is the base.
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+            if ! grep -qvE '^(openspec|docs)/|\.md$' <<< "$files"; then code=false; fi
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   lint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -32,6 +54,8 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
 
   test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -64,3 +88,22 @@ jobs:
           dbus-run-session -- bash -euo pipefail -c '
             echo -n test | gnome-keyring-daemon --unlock --components=secrets > /dev/null
             cargo test --package homepigeon-store --locked -- --ignored keychain'
+
+  # The one check that main requires. Its name must stay the same.
+  passed:
+    needs: [changes, lint, test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: check the other jobs
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          LINT: ${{ needs.lint.result }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          echo "changes=$CHANGES code=$CODE lint=$LINT test=$TEST"
+          [ "$CHANGES" = success ]
+          if [ "$CODE" = false ]; then exit 0; fi
+          [ "$LINT" = success ] && [ "$TEST" = success ]
