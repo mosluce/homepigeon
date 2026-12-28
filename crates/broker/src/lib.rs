@@ -20,8 +20,8 @@ use std::{
 use async_trait::async_trait;
 use homepigeon_core::{
     agent::{
-        ApprovalId, ApprovalRequest, Decision, Platforms, RunHost, RunRequest, SessionId,
-        ToolServer,
+        ApprovalId, ApprovalRequest, Confinement, Decision, Platforms, RunHost, RunRequest,
+        SessionId, ToolServer,
     },
     channel::{Channel, ChannelId, InboundBody, SenderId},
 };
@@ -491,6 +491,10 @@ impl Broker {
             tracing::error!(kind = profile.kind, "there is no such agent program");
             return (RunEnd::Failed, text::CRASHED.into());
         };
+        let sandbox = profile.scope.sandbox.then(|| Confinement {
+            folders: profile.scope.folders,
+            hidden: Vec::new(),
+        });
         let working_dir = profile.working_dir;
         if !tokio::fs::metadata(&working_dir)
             .await
@@ -523,6 +527,7 @@ impl Broker {
             prompt: run.prompt,
             working_dir,
             resume,
+            sandbox,
         };
         // In a task of its own, so that a crash ends only this run.
         let mut task = tokio::spawn({

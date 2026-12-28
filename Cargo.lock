@@ -1434,6 +1434,7 @@ dependencies = [
  "async-trait",
  "homepigeon-core",
  "homepigeon-process",
+ "homepigeon-sandbox",
  "serde",
  "serde_json",
  "tempfile",
@@ -1451,10 +1452,12 @@ dependencies = [
  "axum",
  "homepigeon-core",
  "homepigeon-process",
+ "homepigeon-sandbox",
  "serde_json",
  "tempfile",
  "tokio",
  "tokio-util",
+ "tracing",
  "uuid",
 ]
 
@@ -1582,10 +1585,12 @@ dependencies = [
 name = "homepigeon-sandbox"
 version = "0.3.0"
 dependencies = [
+ "homepigeon-core",
  "homepigeon-process",
  "tempfile",
  "thiserror 2.0.23",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

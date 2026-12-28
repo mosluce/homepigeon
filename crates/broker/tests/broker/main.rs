@@ -13,8 +13,8 @@ use async_trait::async_trait;
 use homepigeon_broker::{Broker, Limits};
 use homepigeon_core::{
     agent::{
-        Agent, AgentError, AgentInfo, ApprovalId, ApprovalRequest, Decision, Platforms, RunHost,
-        RunOutcome, RunRequest, SessionId,
+        Agent, AgentError, AgentInfo, ApprovalId, ApprovalRequest, Confinement, Decision,
+        NoSandbox, Platforms, RunHost, RunOutcome, RunRequest, SessionId,
     },
     channel::{
         ChannelId, ChatId, ChatKind, EventId, EventSink, Inbound, InboundBody, ReplyHandle,
@@ -23,7 +23,9 @@ use homepigeon_core::{
     sensitive::Sensitive,
     testing::FakeChannel,
 };
-use homepigeon_store::{Choice, Gatekeeper, LineAccount, Linked, Saved, Store};
+use homepigeon_store::{
+    Choice, Gatekeeper, LineAccount, Linked, Saved, Scope, SharedFolder, Store,
+};
 use tokio::{sync::Notify, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
@@ -32,6 +34,8 @@ use tokio_util::sync::CancellationToken;
 struct ScriptedAgent {
     /// Prompt, resumed session and directory of every run.
     seen: Mutex<Vec<(String, Option<String>, String)>>,
+    /// The sandbox of the last run.
+    sandbox: Mutex<Option<Confinement>>,
     ended: Mutex<VecDeque<String>>,
     release: Notify,
     decisions: Mutex<Vec<Decision>>,
@@ -49,6 +53,7 @@ impl Agent for ScriptedAgent {
         host: Arc<dyn RunHost>,
         cancel: CancellationToken,
     ) -> Result<RunOutcome, AgentError> {
+        *self.sandbox.lock().unwrap() = request.sandbox.clone();
         let prompt = request.prompt.into_exposed();
         let number = {
             let mut seen = self.seen.lock().unwrap();
@@ -59,6 +64,12 @@ impl Agent for ScriptedAgent {
         };
         if prompt == "lost" {
             return Err(AgentError::SessionNotFound);
+        }
+        if prompt == "open" {
+            return Err(AgentError::NoSandbox(NoSandbox::NotInstalled));
+        }
+        if prompt == "moved" {
+            return Err(AgentError::FolderMoved("/shared/a".into()));
         }
         let session = request
             .resume
@@ -532,6 +543,34 @@ async fn a_failed_run_is_explained_and_the_next_one_works() {
     f.say("ok").await;
     f.expect(&["echo ok"]).await;
     assert_eq!(f.states(), ["failed", "failed", "failed", "succeeded"]);
+}
+
+#[tokio::test]
+async fn the_agent_gets_the_scope_that_its_owner_chose() {
+    let f = Fixture::new().await;
+    f.say("a").await;
+    f.expect(&["echo a"]).await;
+    assert_eq!(*f.agent.sandbox.lock().unwrap(), None);
+
+    let folder = SharedFolder {
+        path: "/shared/a".into(),
+        writable: true,
+    };
+    let scope = Scope {
+        sandbox: true,
+        folders: vec![folder.clone()],
+    };
+    f.store.set_scope(f.agent_id(), &scope, true).unwrap();
+    f.say("b").await;
+    f.expect(&["（「甲」看得到的範圍已縮小"]).await;
+    let sandbox = f.agent.sandbox.lock().unwrap().clone().unwrap();
+    assert_eq!(sandbox.folders, [folder]);
+
+    f.say("open").await;
+    let said = f.expect(&["沙箱無法使用，沒有執行"]).await;
+    assert!(said[0].contains("bubblewrap"));
+    f.say("moved").await;
+    f.expect(&["資料夾「/shared/a」"]).await;
 }
 
 #[tokio::test]

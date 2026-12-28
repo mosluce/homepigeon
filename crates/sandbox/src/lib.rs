@@ -4,6 +4,7 @@
 //! Only what is listed is allowed. A forgotten path then breaks something,
 //! while with a list of what is forbidden it would leak.
 
+mod agent;
 mod check;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -27,7 +28,8 @@ use std::{
 
 use tokio::process::Command;
 
-pub use check::check;
+pub use agent::{TAKES_EFFECT, git_settings, program_files};
+pub use check::{Trial, check};
 
 /// What a program can see. The directories of the operating system and of
 /// installed programs are always readable.

@@ -167,7 +167,7 @@ impl Engine {
         Ok(Self {
             autostart,
             environment: Mutex::new(Environment::of(&approver)),
-            programs: Arc::new(Programs::new(&store, &approver, agents)),
+            programs: Arc::new(Programs::new(&store, &approver, &dir, agents)),
             store,
             dir,
             fakes,

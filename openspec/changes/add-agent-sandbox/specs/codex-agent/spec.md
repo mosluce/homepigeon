@@ -11,6 +11,10 @@ Codex agent 使用沙箱時，系統 SHALL 把 Codex 的讀取限制在該 agent
 - **WHEN** Codex 要求在沙箱外執行指令，擁有者按下「允許」
 - **THEN** 指令仍讀不到範圍以外的檔案
 
+#### Scenario: 沒有網路
+- **WHEN** 使用沙箱的 Codex 執行需要網路的指令，擁有者按下「允許」
+- **THEN** 連線失敗，也連不到這台電腦上其他程式的 socket
+
 #### Scenario: 無法完整限制
 - **WHEN** 這台電腦上的 Codex 無法通過沙箱的測試
 - **THEN** 該 agent 標示「沒有沙箱」，不會顯示為使用沙箱

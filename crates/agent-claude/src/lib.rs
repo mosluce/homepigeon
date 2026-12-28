@@ -6,6 +6,7 @@
 mod approval;
 mod locate;
 mod output;
+mod sandbox;
 
 use std::{
     io,
@@ -28,7 +29,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{approval::Desk, output::Transcript};
+use crate::{approval::Desk, output::Transcript, sandbox::Confined};
 
 pub use crate::approval::{APPROVAL_COMMAND, serve_approvals};
 
@@ -60,6 +61,7 @@ const SESSION_VARIABLES: [&str; 9] = [
 pub struct ClaudeAgent {
     program: Option<PathBuf>,
     approver: PathBuf,
+    settings: Option<PathBuf>,
 }
 
 impl ClaudeAgent {
@@ -67,7 +69,18 @@ impl ClaudeAgent {
     /// `approver` is a program that calls [`serve_approvals`] when started with
     /// [`APPROVAL_COMMAND`].
     pub fn new(program: Option<PathBuf>, approver: PathBuf) -> Self {
-        Self { program, approver }
+        Self {
+            program,
+            approver,
+            settings: None,
+        }
+    }
+
+    /// Expects the program's own directory here, and not that of this user.
+    #[doc(hidden)]
+    pub fn with_settings(mut self, dir: PathBuf) -> Self {
+        self.settings = Some(dir);
+        self
     }
 
     fn program(&self) -> Result<PathBuf, AgentError> {
@@ -81,7 +94,10 @@ impl ClaudeAgent {
 
 /// Started directly, never through a shell.
 fn command(program: &Path) -> Command {
-    let mut command = Command::new(program);
+    clean(Command::new(program))
+}
+
+fn clean(mut command: Command) -> Command {
     for name in SESSION_VARIABLES {
         command.env_remove(name);
     }
@@ -147,6 +163,10 @@ impl Agent for ClaudeAgent {
         })
     }
 
+    async fn check_sandbox(&self) -> Result<(), AgentError> {
+        Ok(homepigeon_sandbox::check().await?)
+    }
+
     async fn run(
         &self,
         request: RunRequest,
@@ -154,10 +174,25 @@ impl Agent for ClaudeAgent {
         cancel: CancellationToken,
     ) -> Result<RunOutcome, AgentError> {
         let program = self.program()?;
-        let desk = Desk::open(&self.approver, host.clone())
+        let confined = match &request.sandbox {
+            Some(confinement) => {
+                let dir = &request.working_dir;
+                let settings = self.settings.as_deref();
+                Some(Confined::new(&program, &self.approver, dir, confinement, settings).await?)
+            }
+            None => None,
+        };
+        let temp = match &confined {
+            Some(confined) => confined.temp().to_path_buf(),
+            None => std::env::temp_dir(),
+        };
+        let desk = Desk::open(&self.approver, host.clone(), &temp)
             .await
             .map_err(|error| failed(&format!("permission requests cannot be handled: {error}")))?;
-        let mut command = command(&program);
+        let mut command = match &confined {
+            Some(confined) => clean(confined.command()),
+            None => command(&program),
+        };
         command
             .args(["-p", "--output-format", "stream-json", "--verbose"])
             // Overrides a default of skipping permission checks.

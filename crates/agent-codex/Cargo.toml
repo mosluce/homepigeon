@@ -19,11 +19,13 @@ test = false
 async-trait.workspace = true
 homepigeon-core.workspace = true
 homepigeon-process.workspace = true
+homepigeon-sandbox.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "process"] }
 tokio-util.workspace = true
+tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
-tempfile.workspace = true

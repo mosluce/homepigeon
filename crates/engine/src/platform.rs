@@ -2,7 +2,7 @@
 //! of the same kind share one.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -19,7 +19,7 @@ use homepigeon_core::agent::{
 use homepigeon_store::{Store, StoreError};
 use tokio_util::sync::CancellationToken;
 
-use crate::{Engine, Refused, blocking, lock, settings::unquote};
+use crate::{Engine, Refused, blocking, lock, scope, settings::unquote};
 
 /// What the setup is about, before there is an agent.
 pub(crate) const AGENT_KIND: &str = "agent_kind";
@@ -146,6 +146,8 @@ pub(crate) struct Program {
     kind: AgentKind,
     store: Arc<Store>,
     approver: PathBuf,
+    /// Where homepigeon keeps its data.
+    data: PathBuf,
     fake: Option<Arc<dyn Agent>>,
     state: Mutex<AgentState>,
     /// Held during a check, with the time when the last one ended.
@@ -349,12 +351,17 @@ impl Agent for Program {
         self.current().await.probe().await
     }
 
+    async fn check_sandbox(&self) -> Result<(), AgentError> {
+        self.current().await.check_sandbox().await
+    }
+
     async fn run(
         &self,
-        request: RunRequest,
+        mut request: RunRequest,
         host: Arc<dyn RunHost>,
         cancel: CancellationToken,
     ) -> Result<RunOutcome, AgentError> {
+        scope::confirm(&mut request, &self.data).await?;
         let agent = self.current().await;
         let result = agent.run(request, host, cancel).await;
         // A run tells more reliably than a check whether the agent works.
@@ -380,7 +387,8 @@ pub(crate) struct Programs([Arc<Program>; 2]);
 impl Programs {
     pub fn new(
         store: &Arc<Store>,
-        approver: &std::path::Path,
+        approver: &Path,
+        data: &Path,
         fakes: Option<[Arc<dyn Agent>; 2]>,
     ) -> Self {
         Self(AgentKind::ALL.map(|kind| {
@@ -388,6 +396,7 @@ impl Programs {
                 kind,
                 store: store.clone(),
                 approver: approver.into(),
+                data: data.into(),
                 fake: fakes.as_ref().map(|fakes| fakes[kind as usize].clone()),
                 state: Mutex::new(AgentState::Checking),
                 checked: tokio::sync::Mutex::default(),

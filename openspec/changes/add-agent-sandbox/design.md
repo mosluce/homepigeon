@@ -50,9 +50,19 @@
 | B | 可寫 | `untrusted` | **`cat` 也會詢問** | 詢問 | 能 |
 | C | 可寫 | `on-request` | 不詢問 | **不詢問** | 能 |
 
-Codex 的請求與 Claude Code 走同一條路，所以「這次工作都允許」也適用。B 的詢問較多，但擁有者可以在第一次詢問時允許整次工作；這是由程式碼推得，尚未在 B 的設定下實測。
+Codex 的請求與 Claude Code 走同一條路，所以「這次工作都允許」也適用。B 的詢問較多，但擁有者可以在第一次詢問時允許整次工作。
 
-Linux 上的 Codex 尚未實測。Windows 的 `unelevated` 沙箱依文件不支援限制讀取。
+**2026-12-28，以實作後的程式**在 macOS 與 Ubuntu 24.04 執行真正的 Codex 0.180.0，在 macOS 執行真正的 Claude Code 2.1.357：
+
+- Claude Code 只需要讀取 `~/.claude` 中的設定項目，並寫入自己工作目錄的對話。其他項目（`shell-snapshots`、`session-env`、`tasks` 等）都看不到，登入、接續對話與權限請求仍正常。
+- 對話資料夾的名稱超過 200 個字元時，Claude Code 會以自己的方式縮短，因此工作目錄的路徑太長時不執行。
+- Codex 可用 `command/exec` 執行實際測試，不呼叫模型，也不需要登入。
+- macOS 的 `:minimal` 包含 `/tmp` 與 `/var/tmp`，會看到其他程式的暫存檔，因此明確拒絕。Linux 不包含；在那裡拒絕反而會蓋掉其中的共享資料夾。
+- Codex 預設讓整個 `.git` 唯讀，核准後也不能 commit。因此開放 `.git`，但 hooks 維持唯讀。`.claude` 與 `.mcp.json` 預設可寫，另外設為唯讀。
+- 使用者沒有設定過權限時，還要指定 `default_permissions`，否則 Codex 不啟動。
+- 開放網路後，指令連得到範圍外的 unix socket，等於能請 Docker 代為執行，因此維持關閉。核准「離開沙箱」的指令也沒有網路。
+
+Windows 的 `unelevated` 沙箱依文件不支援限制讀取。
 
 ## Goals / Non-Goals
 
@@ -116,6 +126,10 @@ Codex 已在自己的沙箱中執行指令，外面再包一層會使它失敗�
 
 MCP server、外掛與 hooks 不受 profile 限制，所以使用沙箱時全部關閉。啟動後若仍有 server 回報狀態，就停止工作並說明，因為之後的版本可能增加新的來源。
 
+指令沒有網路，所以 `npm install` 或 `git push` 會失敗，核准也一樣。Codex 目前沒有「開放網路但拒絕 unix socket」的已驗證設定。
+
+每次執行都在同一個 process 中先以相同方式產生的規則測試，沒通過就不送出訊息。
+
 擁有者選擇 B：工作目錄可寫，核准政策為 `untrusted`。修改前仍會詢問，核准後的建置與 `git commit` 也能完成。代價是 `cat` 這類讀取的指令也會詢問，擁有者可以允許整次工作，或為信任的 agent 開啟 yolo 模式。沒有使用沙箱的 Codex 維持原本的方式。
 
 ### 共享資料夾屬於 agent
@@ -152,6 +166,9 @@ MCP server、外掛與 hooks 不受 profile 限制，所以使用沙箱時全部
 
 ## Risks / Trade-offs
 
+- [使用沙箱的 Codex 不能連線網路，例如安裝套件] → 在開啟沙箱的地方說明；需要時由擁有者自行安裝，或改用 Claude Code
+- [Linux 上以 symlink 放置的 `~/.claude` 設定不會生效] → 工作仍在沙箱內並照常詢問，在安全說明中寫明
+- [Claude Code 把不同路徑轉成相同的對話資料夾名稱，例如 `/a/b-c` 與 `/a/b/c`] → 兩者看得到彼此的對話，在安全說明中寫明
 - [工作目錄中的檔案之後可能在沙箱外生效，例如 `.git/config`、建置指令、子資料夾中的 `.claude`，以及 Linux 上執行期間新建的 `.git`] → 完全禁止會使 git 與開發工作無法進行，因此只保護最上層的 hooks 與 agent 設定，並在安全說明中寫明
 - [macOS 上完全脫離的背景程式在停止後可能留下，與沒有沙箱時相同] → 它仍在沙箱內。Linux 上會一併結束
 - [需要家目錄工具的工作會失敗，例如 `~/.cargo`、`~/.nvm` 或使用 `npx` 的 MCP server] → 說明是沙箱造成的，並可把該目錄加為唯讀的共享資料夾

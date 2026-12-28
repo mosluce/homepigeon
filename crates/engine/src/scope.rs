@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use homepigeon_core::agent::{AgentError, RunRequest};
+
 use crate::{Engine, Refused, settings::unquote};
 
 /// Where agents keep their settings, sign-ins and conversations, if the owner
@@ -12,12 +14,32 @@ impl Engine {
     /// Returns the real path of a directory that an agent may see, which is
     /// what must be saved: a link could lead to somewhere else later.
     pub async fn check_folder(&self, path: &str) -> Result<PathBuf, Refused> {
-        let path = PathBuf::from(unquote(path));
-        let data = self.dir.clone();
-        tokio::task::spawn_blocking(move || check(&path, &Private::of_this_user(&data)))
-            .await
-            .expect("looking at a directory does not panic")
+        look_at(PathBuf::from(unquote(path)), &self.dir).await
     }
+}
+
+async fn look_at(path: PathBuf, data: &Path) -> Result<PathBuf, Refused> {
+    let data = data.to_path_buf();
+    tokio::task::spawn_blocking(move || check(&path, &Private::of_this_user(&data)))
+        .await
+        .expect("looking at a directory does not panic")
+}
+
+/// Looks at the directories again right before a run, since what is behind a
+/// path can change after it was saved.
+pub(crate) async fn confirm(request: &mut RunRequest, data: &Path) -> Result<(), AgentError> {
+    let Some(confinement) = &mut request.sandbox else {
+        return Ok(());
+    };
+    let folders = confinement.folders.iter().map(|folder| &folder.path);
+    for path in folders.chain([&request.working_dir]) {
+        let real = look_at(path.clone(), data).await;
+        if !real.is_ok_and(|real| real == *path) {
+            return Err(AgentError::FolderMoved(path.clone()));
+        }
+    }
+    confinement.hidden.extend(data.canonicalize());
+    Ok(())
 }
 
 /// Real paths that are never shared.
@@ -88,6 +110,11 @@ fn plain(path: PathBuf) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use std::fs;
+
+    use homepigeon_core::{
+        agent::{Confinement, SharedFolder},
+        sensitive::Sensitive,
+    };
 
     use super::*;
 
@@ -193,6 +220,43 @@ mod tests {
         assert!(link("home", "b").unwrap_err().contains("家目錄"));
         assert!(link("home/.claude", "c").unwrap_err().contains("登入資料"));
         assert!(link("home/gone", "d").unwrap_err().contains("找不到"));
+    }
+
+    #[tokio::test]
+    async fn directories_are_looked_at_again_before_a_run() {
+        let place = Place::new();
+        let make = |name: &str| {
+            let path = place.root.join(name);
+            fs::create_dir(&path).unwrap();
+            plain(path)
+        };
+        let (work, shared, data) = (make("work"), make("shared"), make("data"));
+        let request = |sandbox| RunRequest {
+            prompt: Sensitive::new(String::new()),
+            working_dir: work.clone(),
+            resume: None,
+            sandbox,
+        };
+        let folders = vec![SharedFolder {
+            path: shared.clone(),
+            writable: false,
+        }];
+        let confinement = Confinement {
+            folders,
+            hidden: vec![],
+        };
+        let mut boxed = request(Some(confinement));
+        confirm(&mut boxed, &data).await.unwrap();
+        let hidden = &boxed.sandbox.as_ref().unwrap().hidden;
+        assert_eq!(*hidden, [data.canonicalize().unwrap()]);
+
+        // It can also become something that is never shown.
+        let moved = Err(AgentError::FolderMoved(shared.clone()));
+        assert_eq!(confirm(&mut boxed, &shared).await, moved);
+        fs::remove_dir(&shared).unwrap();
+        assert_eq!(confirm(&mut boxed, &data).await, moved);
+        // Without the sandbox, nothing changes.
+        assert_eq!(confirm(&mut request(None), &work).await, Ok(()));
     }
 
     #[test]

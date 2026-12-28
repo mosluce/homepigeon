@@ -128,7 +128,11 @@ fn program_parts(p: &Platform) -> Vec<Part> {
                 Part::new(name, "bad", "無法檢查")
                     .hint(format!("程式回報：{}", visible(reason.expose()))),
             ],
-            AgentError::SessionNotFound | AgentError::Cancelled => {
+            // None of these comes from looking for the program.
+            AgentError::SessionNotFound
+            | AgentError::Cancelled
+            | AgentError::NoSandbox(_)
+            | AgentError::FolderMoved(_) => {
                 vec![Part::new(name, "bad", "無法檢查")]
             }
         },

@@ -5,7 +5,7 @@ use std::{
     time::SystemTime,
 };
 
-use homepigeon_core::channel::ChannelId;
+use homepigeon_core::{agent::SharedFolder, channel::ChannelId};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 
 use crate::{Result, Store, approvals::void_pending, unix_millis};
@@ -29,12 +29,6 @@ pub struct Scope {
     pub sandbox: bool,
     /// In the order of their paths, and each path only once.
     pub folders: Vec<SharedFolder>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SharedFolder {
-    pub path: PathBuf,
-    pub writable: bool,
 }
 
 impl Scope {

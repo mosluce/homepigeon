@@ -50,6 +50,7 @@ fn request(resume: Option<SessionId>) -> RunRequest {
         prompt: Sensitive::new("hello".into()),
         working_dir: ".".into(),
         resume,
+        sandbox: None,
     }
 }
 

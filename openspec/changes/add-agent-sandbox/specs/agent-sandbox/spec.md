@@ -88,7 +88,7 @@ Console SHALL 在這台電腦上實際測試沙箱，通過後才能顯示為使
 
 #### Scenario: 沒有限制網路
 - **WHEN** 擁有者查看或開啟沙箱
-- **THEN** 頁面說明沙箱不限制網路，agent 仍可能傳出看得到的內容
+- **THEN** 頁面說明沙箱不會防止 agent 傳出看得到的內容；使用 Codex 時，另外說明它執行的指令沒有網路
 
 ### Requirement: 無法建立時不執行
 Agent 設為使用沙箱，但沙箱無法建立時，系統 MUST NOT 執行工作，MUST NOT 改為沒有沙箱執行，並 SHALL 告知擁有者原因。

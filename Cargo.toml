@@ -21,6 +21,7 @@ homepigeon-console = { path = "crates/console" }
 homepigeon-core = { path = "crates/core" }
 homepigeon-engine = { path = "crates/engine" }
 homepigeon-process = { path = "crates/process" }
+homepigeon-sandbox = { path = "crates/sandbox" }
 homepigeon-store = { path = "crates/store" }
 homepigeon-tunnel = { path = "crates/tunnel" }
 

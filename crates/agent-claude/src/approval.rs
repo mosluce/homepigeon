@@ -65,8 +65,9 @@ pub struct Desk {
 }
 
 impl Desk {
-    /// `approver` is the program that the CLI starts to ask.
-    pub async fn open(approver: &Path, host: Arc<dyn RunHost>) -> io::Result<Self> {
+    /// `approver` is the program that the CLI starts to ask. Something in
+    /// `dir` tells it how.
+    pub async fn open(approver: &Path, host: Arc<dyn RunHost>, dir: &Path) -> io::Result<Self> {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let address = listener.local_addr()?;
         let token = uuid::Uuid::new_v4().to_string();
@@ -76,7 +77,7 @@ impl Desk {
         let mut config = tempfile::Builder::new()
             .prefix("homepigeon-")
             .suffix(".json")
-            .tempfile()?;
+            .tempfile_in(dir)?;
         let servers = json!({ "mcpServers": { SERVER: {
             "command": approver,
             "args": [APPROVAL_COMMAND],

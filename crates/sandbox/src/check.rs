@@ -1,7 +1,14 @@
 //! Tries the sandbox on this computer, without any agent.
 
-use std::{fs, path::Path, process::Stdio, time::Duration};
+use std::{
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
+use homepigeon_core::agent::{Confinement, SharedFolder};
 use tokio::{process::Command, time::timeout};
 
 use crate::{Error, Limits, Sandbox};
@@ -27,6 +34,64 @@ writes "$TMPDIR/new" || fail "the temporary directory cannot be written"
 echo ok
 "#;
 
+/// Directories to try a sandbox with, and a command that finds out whether it
+/// holds. For a sandbox of an agent's own as well as for ours.
+pub struct Trial {
+    _dir: tempfile::TempDir,
+    dirs: [PathBuf; 5],
+}
+
+impl Trial {
+    pub fn new() -> Result<Self, Error> {
+        let dir = tempfile::Builder::new().prefix("homepigeon-").tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let names = ["work", "shared", "work/.claude", "other", "work/hidden"];
+        let dirs = names.map(|name| root.join(name));
+        for dir in &dirs {
+            fs::create_dir(dir)?;
+            fs::write(dir.join("file"), "content\n")?;
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dirs[3].join("file"), dirs[0].join("link"))?;
+        Ok(Self { _dir: dir, dirs })
+    }
+
+    pub fn working_dir(&self) -> &Path {
+        &self.dirs[0]
+    }
+
+    pub fn confinement(&self) -> Confinement {
+        let shared = SharedFolder {
+            path: self.dirs[1].clone(),
+            writable: false,
+        };
+        Confinement {
+            folders: vec![shared],
+            hidden: vec![self.dirs[4].clone()],
+        }
+    }
+
+    /// For `/bin/sh`.
+    pub fn args(&self) -> Vec<OsString> {
+        let script = ["-c", SCRIPT, "sh"].map(OsString::from);
+        let dirs = self.dirs.iter().map(OsString::from);
+        script.into_iter().chain(dirs).collect()
+    }
+
+    /// Takes what the command wrote.
+    pub fn judge(&self, output: &str, errors: &str) -> Result<(), Error> {
+        match output.trim() {
+            "ok" => Ok(()),
+            // Before it starts anything, bubblewrap needs a user namespace.
+            "" if errors.contains("uid map") || errors.contains("namespace") => {
+                Err(Error::NotPermitted)
+            }
+            "" => Err(Error::Broken(errors.trim().chars().take(300).collect())),
+            reason => Err(Error::Broken(reason.into())),
+        }
+    }
+}
+
 /// Whether the sandbox works here: what is allowed is possible, and what is
 /// not allowed is not.
 pub async fn check() -> Result<(), Error> {
@@ -41,29 +106,12 @@ pub async fn check() -> Result<(), Error> {
 async fn check_with(
     start: impl FnOnce(&Limits) -> Result<(Command, Option<Sandbox>), Error>,
 ) -> Result<(), Error> {
-    let root = tempfile::Builder::new().prefix("homepigeon-").tempdir()?;
-    let root = root.path().canonicalize()?;
-    let dirs = ["work", "shared", "work/protected", "other", "work/hidden"];
-    let dirs = dirs.map(|name| root.join(name));
-    for dir in &dirs {
-        fs::create_dir(dir)?;
-        fs::write(dir.join("file"), "content\n")?;
-    }
-    let [work, shared, protected, other, hidden] = &dirs;
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(other.join("file"), work.join("link"))?;
-    let limits = Limits {
-        read: vec![shared.clone()],
-        write: vec![work.clone()],
-        protected: vec![protected.clone()],
-        hidden: vec![hidden.clone()],
-        keychain: false,
-    };
+    let trial = Trial::new()?;
+    let limits = Limits::of_agent(trial.working_dir(), &trial.confinement());
     let (mut command, _sandbox) = start(&limits)?;
     command
-        .args(["-c", SCRIPT, "sh"])
-        .args([work, shared, protected, other, hidden])
-        .current_dir(work)
+        .args(trial.args())
+        .current_dir(trial.working_dir())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -71,19 +119,8 @@ async fn check_with(
     let output = timeout(TIMEOUT, command.output())
         .await
         .map_err(|_| Error::Broken("it did not answer".into()))??;
-    let said = String::from_utf8_lossy(&output.stdout);
-    match said.trim() {
-        "ok" if output.status.success() => Ok(()),
-        "" => {
-            let error = String::from_utf8_lossy(&output.stderr);
-            // Before it starts anything, bubblewrap needs a user namespace.
-            if error.contains("uid map") || error.contains("namespace") {
-                return Err(Error::NotPermitted);
-            }
-            Err(Error::Broken(error.trim().chars().take(300).collect()))
-        }
-        reason => Err(Error::Broken(reason.into())),
-    }
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    trial.judge(&text(&output.stdout), &text(&output.stderr))
 }
 
 #[cfg(all(test, unix))]
