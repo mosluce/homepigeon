@@ -29,6 +29,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check
 ```
 
+Linux 上的測試需要 `bubblewrap`；Ubuntu 另需啟用 AppArmor 設定，見 `.github/workflows/ci.yml`。
+
 | crate | 職責 |
 |---|---|
 | `core` | 領域型別，`Channel` / `Agent` / `Tunnel` traits，測試用 fake |
@@ -38,6 +40,7 @@ cargo deny check
 | `agent-claude` | 尋找並執行 Claude Code、解析輸出、終止 process tree |
 | `agent-codex` | 尋找並執行 Codex，以 `codex app-server` 溝通並轉交權限請求 |
 | `process` | 尋找、啟動與終止其他程式 |
+| `sandbox` | 限制程式看得到的檔案，並測試這台電腦能否做到 |
 | `tunnel` | cloudflared 的下載、執行與監控，以及自備 URL |
 | `engine` | 依設定組裝並執行 channel、broker、agent 與 tunnel，提供 console 使用的操作 |
 | `console` | 本機 web console：登入、引導設定、狀態、權限請求、紀錄與設定 |

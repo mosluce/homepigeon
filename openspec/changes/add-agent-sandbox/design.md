@@ -24,13 +24,16 @@
 - 規則一律使用 `file-read*` 與 `file-write*`。較具體的 `file-read-data` 會蓋過較籠統的允許，**與先後順序無關**，曾使對話寫得進去卻讀不回來。
 - `.git` 必須禁止改名，否則改名後就能修改 hooks 再改回來。
 - 登入更新時由 process 自己寫入 Keychain 檔案。要允許寫入 `login.keychain-db`、`login.keychain-db.sb-*` 與 `.fl*`，否則更新失敗，可能使擁有者被登出。不需要開放整個資料夾。
-- git 需要讀取 `~/.gitconfig` 與 `~/.config/git`，以及 `xcrun_db*` 暫存檔。
+- git 需要讀取 `~/.gitconfig` 與 `~/.config/git`，以及 `xcrun_db*` 暫存檔。暫存檔**只能唯讀**：它記錄 git 與編譯器的位置，若能修改，擁有者之後在沙箱外執行 git 時可能執行到別的程式。唯讀時仍可正常使用。
+- `/System` 可讀，但經由 `/System/Volumes/Data` 或 `/.vol` 仍讀不到其他資料夾，因為規則看的是真實路徑。
 
 **Ubuntu 24.04（核心 6.8）、bubblewrap 0.9.0**，沒有執行真正的 Claude Code：
 
 - 預設會失敗（`setting up uid map: Permission denied`）。安裝 `apparmor-profiles` 並啟用其中的 `bwrap-userns-restrict` 後可用，需要系統管理員權限。
 - 讀取其他資料夾、寫入唯讀資料夾、hooks、session D-Bus、systemd 與 `sudo` 都被拒絕，DNS 與 HTTPS 正常，停止後沒有殘留。
-- `.git` 仍可改名，因此要把 `.git` 本身也設為掛載點。這一點尚未實測。
+- 把 `.git` 本身也設為掛載點後就不能改名（2026-12-28 實測）。
+- 只有存在的檔案能設為唯讀。工作目錄還沒有 `.claude`、`.codex` 或 `.mcp.json` 時，執行期間會放一個空的，結束後移除。
+- 寫入沒有列出的位置時，內容原本會寫到暫存的檔案系統後消失，因此把它設為唯讀，讓寫入明確失敗。
 - 與本機共用網路，所以看得到 abstract unix socket。
 
 **macOS、Codex 0.180.0**（官方套件，未安裝到系統），經由 app-server：
@@ -149,6 +152,8 @@ MCP server、外掛與 hooks 不受 profile 限制，所以使用沙箱時全部
 
 ## Risks / Trade-offs
 
+- [工作目錄中的檔案之後可能在沙箱外生效，例如 `.git/config`、建置指令、子資料夾中的 `.claude`，以及 Linux 上執行期間新建的 `.git`] → 完全禁止會使 git 與開發工作無法進行，因此只保護最上層的 hooks 與 agent 設定，並在安全說明中寫明
+- [macOS 上完全脫離的背景程式在停止後可能留下，與沒有沙箱時相同] → 它仍在沙箱內。Linux 上會一併結束
 - [需要家目錄工具的工作會失敗，例如 `~/.cargo`、`~/.nvm` 或使用 `npx` 的 MCP server] → 說明是沙箱造成的，並可把該目錄加為唯讀的共享資料夾
 - [macOS Keychain 可被沙箱內的指令查詢] → 登入需要它，無法關閉；執行指令仍需核准，並在安全說明中寫明
 - [平台的共用設定看得到，可能含有其他專案的路徑或 MCP 的 token] → 寫明同一個平台的 agent 共用登入與設定

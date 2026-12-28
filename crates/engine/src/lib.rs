@@ -9,6 +9,7 @@ mod overview;
 mod platform;
 mod public;
 mod rich_menu;
+mod scope;
 mod settings;
 
 use std::{

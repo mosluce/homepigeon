@@ -70,6 +70,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # Clippy runs on every platform because cfg-gated code differs.
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Ubuntu lets bubblewrap work only with this profile, which it does not
+      # turn on by itself.
+      - name: let the sandbox work (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap apparmor-profiles
+          profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          if [ -f "$profile" ]; then
+            sudo cp "$profile" /etc/apparmor.d/
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          fi
       - run: cargo test --workspace --locked --no-fail-fast
       - name: test the system keychain
         if: runner.os != 'Linux'

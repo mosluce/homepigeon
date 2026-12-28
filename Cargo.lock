@@ -1579,6 +1579,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "homepigeon-sandbox"
+version = "0.3.0"
+dependencies = [
+ "homepigeon-process",
+ "tempfile",
+ "thiserror 2.0.23",
+ "tokio",
+]
+
+[[package]]
 name = "homepigeon-store"
 version = "0.3.0"
 dependencies = [
