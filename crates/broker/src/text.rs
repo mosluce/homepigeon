@@ -56,6 +56,15 @@ pub fn took_over(agent: &str, stopped: u32) -> String {
     format!("（現在由「{agent}」回覆，這是新的對話。{stopped}）")
 }
 
+/// The agent is the same, but sees less than before.
+pub fn narrowed(agent: &str, stopped: u32) -> String {
+    let stopped = match stopped {
+        0 => String::new(),
+        runs => format!("先前的 {runs} 個工作已停止。"),
+    };
+    format!("（「{agent}」看得到的範圍已縮小，這是新的對話。{stopped}）")
+}
+
 /// `number` tells the requests of one run apart.
 pub fn asks(agent: Option<&str>, number: u32, action: &str) -> String {
     let agent = agent.map(|name| format!("「{name}」")).unwrap_or_default();

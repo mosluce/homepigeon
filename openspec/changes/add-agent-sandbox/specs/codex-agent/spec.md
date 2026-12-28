@@ -14,3 +14,24 @@ Codex agent 使用沙箱時，系統 SHALL 把 Codex 的讀取限制在該 agent
 #### Scenario: 無法完整限制
 - **WHEN** 這台電腦上的 Codex 無法通過沙箱的測試
 - **THEN** 該 agent 標示「沒有沙箱」，不會顯示為使用沙箱
+
+## MODIFIED Requirements
+
+### Requirement: 由擁有者核准
+修改檔案、連線網路與離開沙箱的指令 SHALL 先取得擁有者同意，且 MUST NOT 受使用者設定中的略過模式影響。Agent 使用沙箱時，可以寫入工作目錄，但修改檔案與執行指令前 MUST 詢問，包含只讀取的指令。無法完整顯示內容或沒有回應時 MUST 拒絕。
+
+#### Scenario: 使用者平常允許全部操作
+- **WHEN** 使用者的 Codex 設定為不詢問且沒有沙箱
+- **THEN** 從 LINE 觸發的修改仍要核准
+
+#### Scenario: 只讀取
+- **WHEN** agent 沒有使用 homepigeon 的沙箱，Codex 只讀取檔案
+- **THEN** 不詢問擁有者
+
+#### Scenario: 使用沙箱時執行指令
+- **WHEN** 使用沙箱的 Codex 要在工作目錄執行會寫入檔案的指令，擁有者按下「允許」
+- **THEN** 指令可以寫入工作目錄；擁有者拒絕時則不執行
+
+#### Scenario: 專案內的設定
+- **WHEN** 工作目錄含有使用者尚未信任的 `.codex` 設定
+- **THEN** 不會生效，也不會被標為信任

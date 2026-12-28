@@ -390,13 +390,12 @@ impl Broker {
                     self.grants.run_started(id, run.agent.as_ref()).await;
                     drop(current);
                     tracing::info!(run = id, "run started");
-                    let took_over = run
-                        .agent
-                        .as_ref()
-                        .zip(run.took_over)
-                        .map(|(agent, stopped)| text::took_over(&agent.name, stopped));
+                    let started_over = run.agent.as_ref().and_then(|agent| {
+                        let took_over = run.took_over.map(|n| text::took_over(&agent.name, n));
+                        took_over.or(run.narrowed.map(|n| text::narrowed(&agent.name, n)))
+                    });
                     let (end, mut message) = self.execute(run, &stop, &mut owner, shutdown).await;
-                    if let Some(note) = took_over.filter(|_| end != RunEnd::Interrupted) {
+                    if let Some(note) = started_over.filter(|_| end != RunEnd::Interrupted) {
                         message = format!("{note}\n\n{message}");
                     }
                     message = self.with_grants(id, end, message).await;

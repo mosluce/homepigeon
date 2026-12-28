@@ -22,7 +22,7 @@ use std::{
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-pub use agents::{AgentProfile, Choice, Removal, Saved};
+pub use agents::{AgentProfile, Choice, Removal, Saved, Scope, SharedFolder};
 pub use approvals::{Grant, PendingApproval};
 pub use events::{Queueing, StoredEvent};
 pub use history::{Cleaned, Retention};
