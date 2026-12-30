@@ -251,7 +251,7 @@ async fn losing_the_network_keeps_the_url() {
 #[tokio::test]
 async fn a_tunnel_that_only_claims_to_work_is_not_online() {
     let mut f = Fixture::quick("", Edge::Elsewhere).await;
-    f.offline("沒有生效").await;
+    f.offline("沒有生效（HTTP 530）").await;
     let since = Instant::now();
     tokio::time::sleep(Duration::from_millis(300)).await;
     // The service gets time to recover.

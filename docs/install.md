@@ -2,7 +2,7 @@
 
 ## 需要什麼
 
-- Windows 10 以上（x64）、macOS 13 以上（Apple Silicon 或 Intel），或 Linux（x64 或 arm64）
+- Windows 10 以上（x64）或 Windows 11（Arm，由系統模擬執行）、macOS 13 以上（Apple Silicon 或 Intel），或 Linux（x64 或 arm64）
 - [Claude Code](https://code.claude.com/docs/en/setup) 或 [Codex](https://learn.chatgpt.com/docs/codex/cli)，以及可以登入的帳號。還沒安裝也沒關係，設定時會帶你完成
 - LINE 官方帳號，設定方式見 [line.md](line.md)
 

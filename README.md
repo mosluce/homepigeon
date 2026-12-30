@@ -2,7 +2,7 @@
 
 在自己的電腦上，用自己已登入的 AI agent CLI，從 LINE 等訊息通道與它對話。
 
-> 狀態：開發初期。已在 macOS 與 Linux（Ubuntu 24.04 arm64）上以真實的 LINE 官方帳號完成對話與權限核准，尚未在真實的 Windows 電腦測試。目前的版本都是測試版本，見 [Releases](https://github.com/mosluce/homepigeon/releases) 與[變更紀錄](CHANGELOG.md)。規格見 [`openspec/specs/`](openspec/specs/)。
+> 狀態：開發初期。已在 macOS、Linux（Ubuntu 24.04 arm64）與 Windows 11（Arm64 虛擬機）上以真實的 LINE 官方帳號完成對話與權限核准，尚未在 x64 的電腦測試。目前的版本都是測試版本，見 [Releases](https://github.com/mosluce/homepigeon/releases) 與[變更紀錄](CHANGELOG.md)。規格見 [`openspec/specs/`](openspec/specs/)。
 
 - 技術棧：Rust，單一執行檔，支援 Windows、Linux、macOS
 - MVP：一或多個 LINE 官方帳號的一對一聊天 + 一或多個使用 Claude Code 或 Codex 的 agent + cloudflared tunnel

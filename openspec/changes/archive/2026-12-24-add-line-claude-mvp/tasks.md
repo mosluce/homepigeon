@@ -1,7 +1,7 @@
 ## 1. 先驗證關鍵假設
 
 - [ ] 1.1 寄出 `docs/compliance.md` 的詢問信，並將 Anthropic 的書面答覆記錄於該文件（2026-12-28 決定：不再是 MVP 與公開 beta 的前置條件，移至 `docs/todo.md`）
-- [ ] 1.2 在三個平台以真實 `claude` 驗證：stdin prompt、`--session-id` 與 `--resume`、保留使用者 MCP、`--permission-prompt-tool` 等待 10 分鐘後仍可允許；記錄最低版本（macOS 已通過，見 `spikes/claude-cli/RESULTS.md`；尚缺 Windows、Linux 與最低版本）
+- [ ] 1.2 在三個平台以真實 `claude` 驗證：stdin prompt、`--session-id` 與 `--resume`、保留使用者 MCP、`--permission-prompt-tool` 等待 10 分鐘後仍可允許；記錄最低版本（macOS 已通過，見 `spikes/claude-cli/RESULTS.md`；Windows：2026-12-30 在 Windows 11 Arm64 VM（以模擬方式執行 x64 版，UAC 開啟，Claude Code 2.1.358）通過對話、延續對話，以及等待約 9 分鐘後允許；Linux：2026-12-28 通過對話、延續對話與允許，沒有另外測等待時間；尚缺使用者自己的 MCP 與最低版本）
 - [x] 1.3 驗證使用者設定為 `bypassPermissions` 時，`--permission-mode manual` 會覆寫它，且未預先允許的操作會觸發請求
 - [x] 1.4 以測試 OA 驗證：50 秒時 reply、postback 取得新 token、loading 延續；記錄 token 實際時效（2026-12-24 以真實帳號：約 50 秒時的 reply 被接受；點「查看結果」後 loading 再次出現，32 秒後以新 token 送達結果。Token 約 50 秒內可用，沒有量測上限，因為設計不依賴它。LINE 電腦版沒有顯示 loading）
 - [x] 1.5 量測 `claude -p` 冷啟動到第一個輸出的時間；若中位數超過 10 秒，重新評估 design 決策 3
@@ -80,5 +80,5 @@
 - [x] 11.1 實作三平台的自動啟動與 console 開關，並在 CI 以各系統的登入機制測試（真實重新登入後使用 `claude` 在 11.4 驗證）
 - [x] 11.2 建立 tag 觸發的 release workflow：五個 target、SHA-256、任一失敗即不發佈
 - [x] 11.3 撰寫安裝、LINE OA 設定、安全模型與隱私說明
-- [ ] 11.4 在三平台的乾淨環境完成端對端驗證：安裝、設定、重新登入後自動啟動、對話、長任務、核准、停止、休眠恢復、移除（macOS VM 上，0.3.0 與 Codex：安裝、設定、對話、強制關機後恢復皆通過；凍結程序 90 秒後 18 秒內以新網址恢復。VM 不支援睡眠，真實的睡眠與喚醒尚未通過，2026-12-28 決定不再是 MVP 的前置條件，移至 `docs/todo.md`。Linux：2026-12-28 在乾淨的 Ubuntu 24.04 arm64 VM 通過安裝、設定、重新開機後自動啟動、對話、長任務、核准、停止、移除）
+- [ ] 11.4 在三平台的乾淨環境完成端對端驗證：安裝、設定、重新登入後自動啟動、對話、長任務、核准、停止、休眠恢復、移除（macOS VM 上，0.3.0 與 Codex：安裝、設定、對話、強制關機後恢復皆通過；凍結程序 90 秒後 18 秒內以新網址恢復。VM 不支援睡眠，真實的睡眠與喚醒尚未通過，2026-12-28 決定不再是 MVP 的前置條件，移至 `docs/todo.md`。Linux：2026-12-28 在乾淨的 Ubuntu 24.04 arm64 VM 通過安裝、設定、重新開機後自動啟動、對話、長任務、核准、停止、移除。Windows：2026-12-30 在 Windows 11 Arm64 VM（以模擬方式執行 x64 版，UAC 開啟，Claude Code 2.1.358）通過安裝、設定、重新開機後自動啟動、對話、長任務、核准、停止、移除。只剩真實的睡眠與喚醒）
 - [x] 11.5 完成 `homepigeon` 的正式商標檢索後，才發佈公開 beta（2026-12-28 完成台灣智慧局與美國 USPTO 的檢索，沒有相同名稱；同日決定不再等待 task 1.1）
