@@ -6,7 +6,7 @@
 
 | 電腦 | 檔案 |
 |---|---|
-| Windows 10 以上（x64） | `windows-setup.exe` |
+| Windows 10 以上（x64），或 Windows 11（Arm，由系統模擬執行） | `windows-setup.exe` |
 | Mac，Apple Silicon，macOS 13 以上 | `mac-apple-silicon.dmg` |
 | Linux（只有命令列） | `linux-x64.tar.gz`、`linux-arm64.tar.gz` |
 
@@ -15,8 +15,9 @@
 ## 已知限制
 
 - 只支援 LINE 一對一聊天的文字訊息
-- 電腦休眠或關機時收不到訊息
+- 電腦休眠或關機時收不到訊息，期間傳送的訊息可能遺失。喚醒後可能需要幾分鐘才恢復，見[離線時的訊息](https://github.com/mosluce/homepigeon/blob/main/docs/line.md#離線時的訊息)
+- 臨時網址由 Cloudflare 提供，不保證可用；長期使用請改用自己的 Cloudflare Tunnel
+- Windows 沒有沙箱，agent 可能讀得到這台電腦上的其他檔案
 - 圖文選單還沒有在已有 LINE Official Account Manager 圖文選單的帳號上試過；這種帳號啟用前請先看主控台的說明
-- 主控台的登入按鈕只以 Codex 實際試過；Claude Code 遇到問題時，請直接在終端機登入
 - Anthropic 與 OpenAI 的條款仍有待確認的項目，見 [docs/compliance.md](https://github.com/mosluce/homepigeon/blob/main/docs/compliance.md)
-- Windows 與 Linux 只經過自動測試，還沒有以真實的 agent 與 LINE 完整使用過
+- Windows 與 Linux 只在 Arm 虛擬機以 Claude Code 和一個官方帳號完整使用過；x64 的電腦、Codex 與多個官方帳號只經過自動測試
