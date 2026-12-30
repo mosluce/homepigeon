@@ -83,6 +83,8 @@ struct Memory {
     secrets: Mutex<HashMap<String, Sensitive<String>>>,
     /// It cannot delete anything.
     stuck: Mutex<bool>,
+    /// What is stored now is deleted by something else at once.
+    lossy: Mutex<bool>,
 }
 
 impl SecretStore for Memory {
@@ -92,7 +94,11 @@ impl SecretStore for Memory {
 
     fn set(&self, name: &SecretName, value: &Sensitive<String>) -> Result<(), SecretError> {
         let mut secrets = self.secrets.lock().unwrap();
-        secrets.insert(name.key(), value.clone());
+        if *self.lossy.lock().unwrap() {
+            secrets.remove(&name.key());
+        } else {
+            secrets.insert(name.key(), value.clone());
+        }
         Ok(())
     }
 
@@ -1207,6 +1213,8 @@ async fn unpairing_ends_the_access_and_new_credentials_do_not() {
     // Those of another account change nothing.
     let page = f.act_in("line", &second_line("")).await;
     assert!(page.contains("另一個官方帳號「&#60;i&#62;Crow") && page.contains("沒有儲存"));
+    let mine = page.split_once("這裡連結的是「").unwrap().1;
+    assert!(!mine.starts_with("&#60;i&#62;Crow"), "{page}");
     assert_eq!(f.say("me", "still here").await, 200);
     f.reply_with("still here").await;
     let o = f.engine.overview().await.unwrap();
@@ -1819,6 +1827,35 @@ async fn trouble_with_one_account_leaves_the_other_alone() {
     assert!(page.contains("value=\"approvals\" selected"));
     let page = f.page(&format!("account?id={id}")).await;
     assert!(page.contains("value=\"off\" selected"));
+}
+
+#[tokio::test]
+async fn missing_credentials_are_asked_for_by_name() {
+    let secrets = Arc::new(Memory::default());
+    let f = two_accounts(secrets.clone()).await;
+    let page = format!("account?id={}", f.id(&f.second).await);
+    assert!(f.page(&page).await.contains("（已儲存）"));
+
+    let stored = secrets.secrets.lock().unwrap().len();
+    *secrets.lossy.lock().unwrap() = true;
+    f.act_for(&f.second, "line", &second_line("")[1..]).await;
+    *secrets.lossy.lock().unwrap() = false;
+    let shown = f.wait_for(&page, "的憑證，請重新輸入").await;
+    assert!(shown.contains("找不到「&#60;i&#62;Crow") && !shown.contains("（已儲存）"));
+
+    // Those of the other account are not taken.
+    let other = [("channel_secret", SECRET), ("access_token", TOKEN)];
+    let shown = f.act_for(&f.second, "line", &other).await;
+    assert!(shown.contains("這裡連結的是「&#60;i&#62;Crow") && shown.contains("沒有儲存"));
+    assert!(shown.contains("的憑證，請重新輸入"));
+
+    // The right ones work at once, and the pairing is still there.
+    let shown = f.act_for(&f.second, "line", &second_line("")[1..]).await;
+    assert!(shown.contains("已更新憑證") && !shown.contains("請重新輸入"));
+    assert_eq!(secrets.secrets.lock().unwrap().len(), stored);
+    f.wait_for(&page, "已連結「&#60;i&#62;Crow").await;
+    f.say_to(&f.second, "me", "back again").await;
+    f.replied(&f.second, "back again").await;
 }
 
 #[tokio::test]

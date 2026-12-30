@@ -16,7 +16,7 @@
 
 - 只支援 LINE 一對一聊天的文字訊息
 - 電腦休眠或關機時收不到訊息，期間傳送的訊息可能遺失。喚醒後可能需要幾分鐘才恢復，見[離線時的訊息](https://github.com/mosluce/homepigeon/blob/main/docs/line.md#離線時的訊息)
-- 臨時網址由 Cloudflare 提供，不保證可用；長期使用請改用自己的 Cloudflare Tunnel
+- 臨時網址由 Cloudflare 提供，**有時會連不上**（顯示 HTTP 530 或一直離線）。請稍後再試，或改用自己的 Cloudflare Tunnel
 - Windows 沒有沙箱，agent 可能讀得到這台電腦上的其他檔案
 - 圖文選單還沒有在已有 LINE Official Account Manager 圖文選單的帳號上試過；這種帳號啟用前請先看主控台的說明
 - Anthropic 與 OpenAI 的條款仍有待確認的項目，見 [docs/compliance.md](https://github.com/mosluce/homepigeon/blob/main/docs/compliance.md)

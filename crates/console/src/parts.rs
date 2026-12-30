@@ -280,6 +280,10 @@ pub fn account_parts(o: &Overview, line: &LineOverview) -> Vec<Part> {
         LineState::Problem(problem) => {
             Part::new("LINE", "bad", problem.clone()).hint("會自動重試。")
         }
+        LineState::NoCredentials => {
+            let text = format!("找不到「{}」的憑證", line.account.name);
+            Part::new("LINE", "bad", text).hint("請在設定的「憑證」重新輸入。")
+        }
         LineState::Running => Part::new("LINE", "ok", "已啟動"),
         LineState::Starting => {
             Part::new("LINE", "busy", "啟動中").hint("如果系統詢問是否允許存取金鑰，請選擇允許。")

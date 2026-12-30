@@ -33,6 +33,8 @@ const CRASHED: &str = "執行時發生內部錯誤，會自動重試。";
 pub enum LineState {
     Starting,
     Running,
+    /// They were deleted, so the owner has to enter them again.
+    NoCredentials,
     Problem(String),
 }
 
@@ -219,14 +221,20 @@ impl Engine {
         let (credentials, info) = self.ask_line(channel_secret, access_token).await?;
         if info.user_id != account.user_id {
             return Err(Refused::Invalid(format!(
-                "這是另一個官方帳號「{}」的憑證，沒有儲存。要使用它，請新增官方帳號。",
-                info.display_name
+                "這裡連結的是「{}」，但你輸入的是另一個官方帳號「{}」的憑證，沒有儲存。要使用「{1}」，請新增官方帳號。",
+                account.name, info.display_name
             )));
         }
         self.save_credentials(id, credentials).await?;
         (account.basic_id, account.name) = (info.basic_id, info.display_name);
         self.db(move |store| store.change_line_account(&account))
             .await?;
+        // The page that comes next must not ask for them again.
+        let mut state = lock(&running.state);
+        if *state == LineState::NoCredentials {
+            *state = LineState::Starting;
+        }
+        drop(state);
         running.changed.send_replace(());
         Ok(())
     }
@@ -506,8 +514,9 @@ impl Engine {
             let mut changed = account.changed.subscribe();
             *lock(&account.state) = LineState::Starting;
             let problem = match self.credentials(&account.id).await {
-                Err(error) => Some(error.to_string()),
-                Ok(credentials) => {
+                Err(error) => Some(LineState::Problem(error.to_string())),
+                Ok(None) => Some(LineState::NoCredentials),
+                Ok(Some(credentials)) => {
                     let stop = account.stop.child_token();
                     // In a task of its own, so that a crash ends only this.
                     let serving = self
@@ -521,10 +530,11 @@ impl Engine {
                             serving.await
                         }
                     };
-                    result.unwrap_or_else(|error| {
+                    let problem = result.unwrap_or_else(|error| {
                         tracing::error!(%error, "an account crashed");
                         Some(CRASHED.into())
-                    })
+                    });
+                    problem.map(LineState::Problem)
                 }
             };
             *lock(&account.broker) = None;
@@ -533,10 +543,10 @@ impl Engine {
             if let Some(problem) = problem {
                 tracing::warn!(
                     account = account.id.as_str(),
-                    problem,
+                    ?problem,
                     "an account does not run"
                 );
-                *lock(&account.state) = LineState::Problem(problem);
+                *lock(&account.state) = problem;
                 tokio::select! {
                     () = sleep(RETRY) => {}
                     _ = changed.changed() => {}
@@ -546,7 +556,8 @@ impl Engine {
         }
     }
 
-    async fn credentials(&self, id: &ChannelId) -> Result<Credentials, Refused> {
+    /// Without a value if one of them is missing.
+    async fn credentials(&self, id: &ChannelId) -> Result<Option<Credentials>, Refused> {
         let id = id.clone();
         let found = self
             .with_secrets(move |secrets| {
@@ -556,13 +567,13 @@ impl Engine {
                 ))
             })
             .await?;
-        match found {
-            (Some(channel_secret), Some(access_token)) => Ok(Credentials {
+        Ok(match found {
+            (Some(channel_secret), Some(access_token)) => Some(Credentials {
                 channel_secret,
                 access_token,
             }),
-            _ => Err(Refused::invalid("找不到 LINE 憑證，請重新設定。")),
-        }
+            _ => None,
+        })
     }
 
     /// Runs until `stop`, or returns the problem.

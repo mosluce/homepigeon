@@ -12,7 +12,7 @@ use axum::{
 use homepigeon_broker::Push;
 use homepigeon_channel_line::link::LinkState;
 use homepigeon_core::sensitive::Sensitive;
-use homepigeon_engine::{ChannelId, LineOverview, Overview, Refused};
+use homepigeon_engine::{ChannelId, LineOverview, LineState, Overview, Refused};
 use homepigeon_store::{AgentProfile, Choice, PairingStatus};
 use serde::Deserialize;
 
@@ -51,6 +51,10 @@ impl AccountForm<'_> {
             _ => String::new(),
         };
         Value::new(&self.parts(), item, fine)
+    }
+
+    pub fn no_credentials(&self) -> bool {
+        self.line.state == LineState::NoCredentials
     }
 
     pub fn webhook(&self) -> Part {
