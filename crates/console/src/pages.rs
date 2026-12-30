@@ -161,6 +161,11 @@ impl Forms {
         Some(AccountForm { o: &self.o, line })
     }
 
+    /// The credentials of the account were deleted.
+    pub fn no_credentials(&self) -> bool {
+        self.account().is_some_and(|a| a.no_credentials())
+    }
+
     fn kind_name<'a>(&self, agent: &'a AgentProfile) -> &'a str {
         kind_name(&agent.kind)
     }

@@ -16,7 +16,11 @@
 
 #### Scenario: 更新時填入另一個 OA 的憑證
 - **WHEN** 擁有者在既有 OA 的設定填入另一個 OA 的憑證
-- **THEN** 系統不儲存，保留原本的憑證與配對，並引導以新增的方式連結
+- **THEN** 系統不儲存，保留原本的憑證與配對，同時指出目前連結的與填入的各是哪一個 OA，並引導以新增的方式連結
+
+#### Scenario: 找不到已連結 OA 的憑證
+- **WHEN** 已連結的 OA 在金鑰儲存區中沒有憑證
+- **THEN** 系統指出是哪一個 OA，請擁有者重新輸入或移除它，不得顯示憑證已儲存；重新輸入後保留原本的配對
 
 ### Requirement: webhook 簽章驗證
 系統 SHALL 以 webhook 路徑所屬 OA 的 channel secret，對未經改動的 request body 驗證 `x-line-signature`，且比較 MUST 為 constant-time。驗證失敗的請求 MUST 被拒絕，且不得產生任何其他作用。

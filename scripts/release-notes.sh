@@ -2,6 +2,7 @@
 # Prints the text of a release: packaging/release-notes.md, with the version's
 # section of CHANGELOG.md in place of the line `{{changes}}`.
 # Fails if the changelog says nothing about the version.
+# Links to files get the address of the tag, since a release has no files.
 set -euo pipefail
 
 version=${1:?usage: release-notes.sh VERSION}
@@ -15,6 +16,7 @@ if [ -z "${changes//[[:space:]]/}" ]; then
   echo "CHANGELOG.md has no section for $version" >&2
   exit 1
 fi
+changes=$(sed "s#](docs/#](https://github.com/mosluce/homepigeon/blob/v$version/docs/#g" <<< "$changes")
 
 while IFS= read -r line || [ -n "$line" ]; do
   if [ "$line" = '{{changes}}' ]; then
