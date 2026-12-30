@@ -267,9 +267,14 @@ impl Cloudflared {
                 let reason = "公開網址不再連到這台電腦，正在重新連線".to_string();
                 return (reason, self.timing.backoff_network);
             }
-            if !*worked && elsewhere > 0 && since.elapsed() >= self.timing.settle {
-                let reason = "cloudflared 已連線，但公開網址沒有生效，可能是 Cloudflare 的服務異常";
-                return (reason.to_string(), self.timing.backoff_service);
+            if let Seen::Elsewhere(code) = seen
+                && !*worked
+                && since.elapsed() >= self.timing.settle
+            {
+                let reason = format!(
+                    "cloudflared 已連線，但公開網址沒有生效（HTTP {code}），可能是 Cloudflare 的服務異常"
+                );
+                return (reason, self.timing.backoff_service);
             }
         }
     }

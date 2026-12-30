@@ -17,6 +17,8 @@ fn find_in(names: &[&str], directories: impl Iterator<Item = PathBuf>) -> Option
     directories
         // A relative entry would depend on where the broker was started.
         .filter(|directory| directory.is_absolute())
+        // The owner sees the path, so Windows should not get a mix of slashes.
+        .map(|directory| directory.components().collect::<PathBuf>())
         .flat_map(|directory| names.iter().map(move |name| directory.join(name)))
         .find(|file| is_program(file))
 }
@@ -71,6 +73,18 @@ mod tests {
         assert_eq!(found.parent(), Some(first.as_path()));
         assert_eq!(search(&[&empty, &folder]), None);
         assert_eq!(search(&[&PathBuf::from(".")]), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_path_has_one_kind_of_slash() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join(".local/bin");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("tool"), "").unwrap();
+        let found = find_in(NAMES, [directory].into_iter()).unwrap();
+        let found = found.to_str().unwrap();
+        assert!(found.ends_with(r"\.local\bin\tool"), "{found}");
     }
 
     #[cfg(unix)]
